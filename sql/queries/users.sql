@@ -5,3 +5,6 @@ RETURNING id, email, created_at;
 
 -- name: GetUserByEmail :one
 SELECT id, password_hash FROM users WHERE email = $1;
+
+-- name: GetPublicUserByID :one
+SELECT id, email, created_at FROM users WHERE id = $1;

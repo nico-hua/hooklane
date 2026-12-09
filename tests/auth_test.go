@@ -43,6 +43,15 @@ func post(router http.Handler, path, email, password string) *httptest.ResponseR
 	return rec
 }
 
+// currentUser 通过完整的中间件和处理函数链读取用户资料，不输出认证头。
+func currentUser(router http.Handler, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
 // checkToken 验证 HS256 签名、身份和有效期，并确认改动签名或到期会被拒绝。
 func checkToken(t *testing.T, raw, id string, key []byte) {
 	t.Helper()
@@ -158,6 +167,14 @@ func TestAuthFlow(t *testing.T) {
 		t.Fatal("登录令牌响应不正确")
 	}
 	checkToken(t, login.Token, id, key)
+	me := currentUser(router, login.Token)
+	var profile auth.PublicUser
+	var fields map[string]json.RawMessage
+	if me.Code != 200 || json.Unmarshal(me.Body.Bytes(), &profile) != nil ||
+		json.Unmarshal(me.Body.Bytes(), &fields) != nil || len(fields) != 3 ||
+		profile.ID != id || profile.Email != email || !profile.CreatedAt.Equal(created) {
+		t.Fatal("当前用户接口应返回与已验证身份对应的三个公开字段")
+	}
 	wrong := post(router, "login", email, strings.TrimSpace(password))
 	missing := post(router, "login", "absent@example.com", password)
 	var failure struct{ Message string }
@@ -169,7 +186,16 @@ func TestAuthFlow(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT updated_at FROM users WHERE id=$1", id).Scan(&after); err != nil || !after.Equal(updated) {
 		t.Fatal("登录改变了更新时间")
 	}
+	if _, err := pool.Exec(ctx, "DELETE FROM users WHERE id=$1", id); err != nil {
+		t.Fatal("清理临时用户失败")
+	}
+	if currentUser(router, login.Token).Code != 401 {
+		t.Fatal("令牌对应用户已删除时应返回 401")
+	}
 	pool.Close()
+	if currentUser(router, login.Token).Code != 500 {
+		t.Fatal("查询当前用户遇到数据库故障应返回 500")
+	}
 	if post(router, "login", email, password).Code != 500 {
 		t.Fatal("数据库故障应作为服务端错误处理")
 	}

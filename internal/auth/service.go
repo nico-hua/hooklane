@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/postgres/userdb"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -20,26 +21,22 @@ const tokenLifetime = 15 * time.Minute
 var (
 	errInvalidInput       = errors.New("邮箱或密码格式不合法")
 	errEmailTaken         = errors.New("邮箱已注册")
+	errUserGone           = errors.New("令牌对应的用户不存在")
 	errInvalidCredentials = errors.New("邮箱或密码错误")
 )
 
 // Service 负责用户注册、密码校验和访问令牌签发。
 type Service struct {
-	users           *userdb.Queries
-	key             []byte
-	missingUserHash []byte
+	users *userdb.Queries
+	key   []byte
 }
 
-// NewService 创建用户服务；预生成的占位哈希用于不存在的账号，避免直接跳过密码比较。
+// NewService 校验签名密钥长度并创建用户服务。
 func NewService(users *userdb.Queries, key []byte) (*Service, error) {
 	if len(key) < 32 {
 		return nil, errors.New("JWT 签名密钥不足 32 字节")
 	}
-	dummy, err := bcrypt.GenerateFromPassword([]byte("unused account"), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, errors.New("无法初始化密码校验")
-	}
-	return &Service{users: users, key: key, missingUserHash: dummy}, nil
+	return &Service{users: users, key: key}, nil
 }
 
 // normalizeEmail 统一注册与登录的邮箱表示，只接受单个纯邮箱地址。
@@ -60,6 +57,18 @@ type PublicUser struct {
 	ID        string    `json:"id"`
 	Email     string    `json:"email"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// CurrentUser 根据已验证的 UUID 查询公开字段，区分账号不存在和数据库故障。
+func (s *Service) CurrentUser(ctx context.Context, id pgtype.UUID) (PublicUser, error) {
+	row, err := s.users.GetPublicUserByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PublicUser{}, errUserGone
+	}
+	if err != nil {
+		return PublicUser{}, err
+	}
+	return PublicUser{ID: row.ID.String(), Email: row.Email, CreatedAt: row.CreatedAt.Time}, nil
 }
 
 // Register 先对原始密码生成哈希，再由单条 INSERT 和唯一约束裁决并发注册。
@@ -103,19 +112,17 @@ func (s *Service) Login(ctx context.Context, email, password string) (AccessToke
 		return AccessToken{}, errInvalidCredentials
 	}
 	row, err := s.users.GetUserByEmail(ctx, email)
-	missing := errors.Is(err, pgx.ErrNoRows)
-	if err != nil && !missing {
-		return AccessToken{}, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AccessToken{}, errInvalidCredentials
 	}
-	hash := []byte(row.PasswordHash)
-	if missing {
-		hash = s.missingUserHash
+	if err != nil {
+		return AccessToken{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return AccessToken{}, err
 	}
-	err = bcrypt.CompareHashAndPassword(hash, []byte(password))
-	if missing || errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+	err = bcrypt.CompareHashAndPassword([]byte(row.PasswordHash), []byte(password))
+	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 		return AccessToken{}, errInvalidCredentials
 	}
 	if err != nil {

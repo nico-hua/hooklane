@@ -35,6 +35,23 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 	return i, err
 }
 
+const getPublicUserByID = `-- name: GetPublicUserByID :one
+SELECT id, email, created_at FROM users WHERE id = $1
+`
+
+type GetPublicUserByIDRow struct {
+	ID        pgtype.UUID
+	Email     string
+	CreatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetPublicUserByID(ctx context.Context, id pgtype.UUID) (GetPublicUserByIDRow, error) {
+	row := q.db.QueryRow(ctx, getPublicUserByID, id)
+	var i GetPublicUserByIDRow
+	err := row.Scan(&i.ID, &i.Email, &i.CreatedAt)
+	return i, err
+}
+
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, password_hash FROM users WHERE email = $1
 `

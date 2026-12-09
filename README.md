@@ -1,6 +1,6 @@
 # Hooklane
 
-Docker Compose 一起启动 Go API、PostgreSQL 和 Redis。在仓库根目录的 PowerShell 中执行以下命令。
+Docker Compose 一起启动 Vue 前端、Go API、PostgreSQL 和 Redis。在仓库根目录的 PowerShell 中执行以下命令。
 
 ## 首次配置
 
@@ -38,7 +38,13 @@ docker compose up -d --build --wait --wait-timeout 120
 docker compose ps
 ```
 
-三个服务都应显示 `healthy`。Compose 将数据库配置从 `.env` 传入容器，API 在项目网络中通过 `postgres:5432` 连接数据库。修改 Go 源码后，重新执行上面的启动命令即可构建并运行新版本。
+四个服务都应显示 `healthy`。浏览器打开 <http://127.0.0.1:3000> 即可登录或注册。前端镜像在构建阶段编译 Vue，在运行阶段由 Nginx 提供静态文件并将同源 `/v1/` 请求转发到 `api:8080`。API 在项目网络中通过 `postgres:5432` 连接数据库。
+
+修改前端后，可只更新 `web` 服务：
+
+```powershell
+docker compose up -d --build --no-deps --wait web
+```
 
 API 可独立于 PostgreSQL 启动。配置有效时，即使数据库离线，API 也会监听，`/livez` 返回 `200`，`/readyz` 返回 `503`。PostgreSQL 能接受连接并执行查询后，同一个 API 进程的下一次就绪检查即可返回 `200`。Compose 用 `pg_isready` 检查 PostgreSQL，用 `/readyz` 检查 API；上面的 `--wait` 会等待服务健康。
 
@@ -55,7 +61,7 @@ docker compose up -d --wait --wait-timeout 120 postgres
 docker compose logs --tail 30 api
 ```
 
-两个请求都应返回 `200`。宿主机端口默认为 API `8080`、PostgreSQL `5432`、Redis `6379`，均绑定 `127.0.0.1`。端口冲突时，在 `.env` 中调整对应的 `API_PORT`、`POSTGRES_PORT` 或 `REDIS_PORT`，重新启动后使用新的宿主机端口访问。
+两个请求都应返回 `200`。宿主机端口默认为前端 `3000`、API `8080`、PostgreSQL `5432`、Redis `6379`，均绑定 `127.0.0.1`。端口冲突时，在 `.env` 中调整对应的 `WEB_PORT`、`API_PORT`、`POSTGRES_PORT` 或 `REDIS_PORT`，重新启动后使用新的宿主机端口访问。
 
 ## 连接 PostgreSQL
 
@@ -139,9 +145,43 @@ $login | Select-Object token_type,expires_in
 Remove-Variable password,secret,body
 ```
 
-注册成功返回 `201`，重复邮箱返回 `409`。登录成功返回 `200`，令牌保存在 `$login.access_token`；邮箱不存在或密码错误均返回 `401` 和“邮箱或密码错误”。访问令牌采用 HS256，`sub` 是用户 UUID，有效期 900 秒。本阶段仅签发访问令牌，到期后需重新登录，尚无刷新或主动撤销接口。
+注册成功返回 `201`，重复邮箱返回 `409`。登录成功返回 `200`，令牌保存在 `$login.access_token`；邮箱不存在或密码错误均返回 `401` 和“邮箱或密码错误”。访问令牌采用 HS256，`sub` 是用户 UUID，有效期 900 秒。到期后需重新登录，尚无刷新或主动撤销接口。
 
-运行 `go test ./...` 执行常规测试。在具备 Docker 的 Linux 测试主机上，`go test -count=1 -tags=integration ./tests` 会通过 Testcontainers 创建独立 PostgreSQL，验证注册、登录和令牌，并清理测试库。
+携带登录得到的令牌可查询当前账户的 `id`、`email` 和 `created_at`：
+
+```powershell
+Invoke-RestMethod -Uri "$base/me" -Headers @{ Authorization = "Bearer $($login.access_token)" }
+```
+
+`GET /v1/auth/me` 会验证签名、过期时间和用户 UUID，并向数据库查询当前用户。签名有效但已过期时返回 `401 token_expired`；令牌缺失、无效或对应用户已删除时返回 `401 invalid_token`。数据库不可用时返回服务端错误。
+
+## Vue 登录和注册页面
+
+使用 Compose 启动前端时，宿主机无需安装 Node.js。需要 Vite 热更新时，准备 Node.js 22.12 或更新的兼容版本，按上面的说明配置本地密钥并初始化数据库，然后在仓库根目录运行：
+
+```powershell
+docker compose up -d --build --wait --wait-timeout 120 postgres api
+Set-Location web
+npm ci
+npm run dev
+```
+
+浏览器打开 Vite 输出的本地地址（默认 `http://127.0.0.1:5173`）。前端通过同源 `/v1` 访问 API，Vite 默认代理到 `http://127.0.0.1:8080`。如果调整了 API 宿主机端口，在启动 Vite 前将 `$env:HOOKLANE_API_ORIGIN` 设为实际的 API 地址。
+
+注册后在同一页面登录。浏览器只保存 `hooklane.access_token`；刷新或重新打开时，有令牌才请求 `/me`。临时服务故障可重试，`401` 或主动退出会清除本地令牌。退出只影响本地登录状态，已经签发的令牌仍按原有效期到期。
+
+在 `web/` 中执行以下命令验证前端。浏览器用例会建立独立的 Compose 项目和临时数据库，测试完自动清理。
+
+```powershell
+npm run typecheck
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+本机已安装 Google Chrome 时，也可设置 `$env:PLAYWRIGHT_CHANNEL = 'chrome'` 后执行 `npm run test:e2e`。生产构建产物位于 `web/dist/`；部署静态文件时需将同源 `/v1` 转发给 Go API。
+
+从仓库根目录运行 `go test ./...` 执行常规测试。在具备 Docker 的 Linux 测试主机上，`go test -count=1 -tags=integration ./tests` 会通过 Testcontainers 创建独立 PostgreSQL，验证注册、登录和当前用户查询，并清理测试库。
 
 ## 其他验证
 
