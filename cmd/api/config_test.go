@@ -1,0 +1,47 @@
+package main
+
+import "testing"
+
+// TestLoadConfig 验证默认值和显式覆盖值，包括宿主机与容器的数据库主机名。
+func TestLoadConfig(t *testing.T) {
+	for _, key := range []string{"HTTP_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("POSTGRES_PASSWORD", "test-only")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.httpAddr != "127.0.0.1:8080" || cfg.db.Host != "127.0.0.1" || cfg.db.Port != 5432 ||
+		cfg.db.Database != "hooklane" || cfg.db.User != "hooklane" || cfg.db.Password != "test-only" {
+		t.Fatal("默认配置或密码读取异常")
+	}
+	t.Setenv("HTTP_ADDR", ":8081")
+	t.Setenv("POSTGRES_HOST", "postgres")
+	t.Setenv("POSTGRES_PORT", "65535")
+	t.Setenv("POSTGRES_DB", "test_db")
+	t.Setenv("POSTGRES_USER", "test_user")
+	cfg, err = loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.httpAddr != ":8081" || cfg.db.Host != "postgres" || cfg.db.Port != 65535 ||
+		cfg.db.Database != "test_db" || cfg.db.User != "test_user" {
+		t.Fatal("显式环境配置未生效")
+	}
+}
+
+// TestLoadConfigInvalid 验证缺失密码和无效端口会阻止启动，错误仅包含配置项说明。
+func TestLoadConfigInvalid(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "")
+	if _, err := loadConfig(); err == nil || err.Error() != "缺少 POSTGRES_PASSWORD" {
+		t.Fatal("缺失密码时应返回配置错误")
+	}
+	t.Setenv("POSTGRES_PASSWORD", "test-only")
+	for _, port := range []string{"0", "-1", "65536", "invalid"} {
+		t.Setenv("POSTGRES_PORT", port)
+		if _, err := loadConfig(); err == nil || err.Error() != "POSTGRES_PORT 必须是 1 到 65535 之间的整数" {
+			t.Errorf("无效端口 %q 应返回配置错误", port)
+		}
+	}
+}
