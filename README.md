@@ -11,6 +11,25 @@ notepad .env
 
 在 `.env` 中填写 `POSTGRES_PASSWORD` 并保存。数据库名和用户名默认均为 `hooklane`。这些 PostgreSQL 初始化参数仅在数据卷为空时生效。本地 `.env` 已由 Git 忽略。
 
+在仓库根目录生成一次本地 JWT 密钥。以下命令保留已有密钥，把 32 个密码学随机字节以 Base64 写入本地 `.env`。API 启动时检查编码和解码后的长度；更换密钥会使之前签发的令牌无法通过新密钥的签名校验。
+
+```powershell
+$path = (Resolve-Path .env).Path
+if (-not (Select-String -LiteralPath $path -Pattern '^JWT_SIGNING_KEY=\S+' -Quiet)) {
+    $bytes = New-Object byte[] 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $entry = 'JWT_SIGNING_KEY=' + [Convert]::ToBase64String($bytes)
+    $lines = [IO.File]::ReadAllLines($path)
+    if ($lines -match '^JWT_SIGNING_KEY=') {
+        $lines = $lines -replace '^JWT_SIGNING_KEY=.*$', $entry
+    } else {
+        $lines += '', '# JWT', '# HS256 访问令牌签名密钥，使用 Base64 编码。', $entry
+    }
+    [IO.File]::WriteAllLines($path, $lines)
+}
+```
+
 ## 用 Docker Compose 启动项目
 
 ```powershell
@@ -74,6 +93,9 @@ foreach ($key in 'POSTGRES_USER', 'POSTGRES_DB', 'POSTGRES_PASSWORD') {
 }
 Remove-Variable value
 $env:HTTP_ADDR = '127.0.0.1:8080'
+$entry = Select-String -LiteralPath .env -Pattern '^JWT_SIGNING_KEY=(.+)$' | Select-Object -First 1
+if (!$entry) { throw '请先生成本地 JWT 密钥' }
+$env:JWT_SIGNING_KEY = $entry.Matches[0].Groups[1].Value
 go run ./cmd/api
 ```
 
@@ -85,6 +107,41 @@ API 启动时创建一个最多 8 个连接的共享池。数据库连接按需�
 ```
 
 正常时两条命令均返回 `200`。`/livez` 只检查 API 进程。`/readyz` 在请求上下文中给获取连接和执行 `SELECT 1` 共两秒，查询失败、超时或结果异常时返回 `503`。数据库恢复后，下次请求会重新检查。按 Ctrl+C 会停止接收新请求，最多等待五秒排空在途请求，再关闭连接池。
+
+## 初始化用户表
+
+空数据卷首次启动 PostgreSQL 时自动执行 `sql/schema/users.sql`。已有数据卷请在数据库启动后执行以下命令；该脚本可重复执行，保留已有用户。若初始化数据库时自定义了用户名或库名，请调整 `-U` 和 `-d`。
+
+```powershell
+Get-Content -Raw -Encoding UTF8 sql/schema/users.sql | docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U hooklane -d hooklane
+```
+
+本阶段只有 `users` 表。注册时数据库生成 UUID 和时间戳，登录只读；后续修改邮箱或密码时由对应的 UPDATE 显式更新 `updated_at`。查询源文件在 `sql/queries/users.sql`，修改后从仓库根目录重新生成：
+
+```powershell
+docker run --rm --mount "type=bind,source=$PWD/sqlc.yaml,target=/src/sqlc.yaml,readonly" --mount "type=bind,source=$PWD/sql,target=/src/sql,readonly" --mount "type=bind,source=$PWD/internal/postgres/userdb,target=/src/internal/postgres/userdb" -w /src sqlc/sqlc:1.30.0 generate
+```
+
+## 注册和登录
+
+以下示例在同一个 PowerShell 窗口执行。密码至少 8 个字符，UTF-8 编码后最多 72 字节，首尾空格计入密码。邮箱会去除首尾空白并转小写。
+
+```powershell
+$base = 'http://127.0.0.1:8080/v1/auth'
+$email = Read-Host '注册邮箱'
+$secret = Read-Host '密码' -AsSecureString
+$password = [Net.NetworkCredential]::new('', $secret).Password
+$body = [Text.Encoding]::UTF8.GetBytes((@{ email = $email; password = $password } | ConvertTo-Json -Compress))
+$user = Invoke-RestMethod -Method Post -Uri "$base/register" -ContentType 'application/json; charset=utf-8' -Body $body
+$user | Select-Object id,email,created_at
+$login = Invoke-RestMethod -Method Post -Uri "$base/login" -ContentType 'application/json; charset=utf-8' -Body $body
+$login | Select-Object token_type,expires_in
+Remove-Variable password,secret,body
+```
+
+注册成功返回 `201`，重复邮箱返回 `409`。登录成功返回 `200`，令牌保存在 `$login.access_token`；邮箱不存在或密码错误均返回 `401` 和“邮箱或密码错误”。访问令牌采用 HS256，`sub` 是用户 UUID，有效期 900 秒。本阶段仅签发访问令牌，到期后需重新登录，尚无刷新或主动撤销接口。
+
+运行 `go test ./...` 执行常规测试。在具备 Docker 的 Linux 测试主机上，`go test -count=1 -tags=integration ./tests` 会通过 Testcontainers 创建独立 PostgreSQL，验证注册、登录和令牌，并清理测试库。
 
 ## 其他验证
 

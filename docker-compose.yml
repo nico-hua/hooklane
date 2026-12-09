@@ -5,6 +5,7 @@ services:
     build: .
     environment:
       HTTP_ADDR: "0.0.0.0:8080"
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-hooklane}
@@ -28,6 +29,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema/users.sql:/docker-entrypoint-initdb.d/010-users.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

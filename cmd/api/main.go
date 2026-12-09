@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/health"
 	"github.com/nico-hua/hooklane/internal/postgres"
+	"github.com/nico-hua/hooklane/internal/postgres/userdb"
 )
 
 // main 接收退出信号并在资源释放后报告进程退出状态。
@@ -44,6 +46,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	health.RegisterRoutes(router, pool, logger)
+	users, err := auth.NewService(userdb.New(pool), cfg.signingKey)
+	if err != nil {
+		return err
+	}
+	auth.RegisterRoutes(router, users, logger)
 	server := &http.Server{
 		Addr:              cfg.httpAddr,
 		Handler:           router,

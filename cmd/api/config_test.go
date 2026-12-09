@@ -1,9 +1,16 @@
 package main
 
-import "testing"
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"testing"
+)
 
 // TestLoadConfig 验证默认值和显式覆盖值，包括宿主机与容器的数据库主机名。
 func TestLoadConfig(t *testing.T) {
+	key := make([]byte, 32)
+	rand.Read(key)
+	t.Setenv("JWT_SIGNING_KEY", base64.StdEncoding.EncodeToString(key))
 	for _, key := range []string{"HTTP_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER"} {
 		t.Setenv(key, "")
 	}
@@ -28,6 +35,18 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.httpAddr != ":8081" || cfg.db.Host != "postgres" || cfg.db.Port != 65535 ||
 		cfg.db.Database != "test_db" || cfg.db.User != "test_user" {
 		t.Fatal("显式环境配置未生效")
+	}
+}
+
+// TestInvalidSigningKey 验证缺失、编码错误或不足 32 字节的密钥不能启动 API。
+func TestInvalidSigningKey(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-only")
+	t.Setenv("POSTGRES_PORT", "5432")
+	for _, key := range []string{"", "not-base64", base64.StdEncoding.EncodeToString(make([]byte, 31))} {
+		t.Setenv("JWT_SIGNING_KEY", key)
+		if _, err := loadConfig(); err == nil {
+			t.Fatal("不合格的 JWT 密钥被接受")
+		}
 	}
 }
 
