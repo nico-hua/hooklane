@@ -19,6 +19,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/organisation"
 	"github.com/nico-hua/hooklane/internal/postgres"
 	"github.com/nico-hua/hooklane/internal/postgres/userdb"
+	"github.com/nico-hua/hooklane/internal/project"
 )
 
 // main 接收退出信号并在资源释放后报告进程退出状态。
@@ -54,6 +55,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	auth.RegisterRoutes(router, users, logger)
 	protected := router.Group("/v1", auth.RequireAccessToken(cfg.signingKey))
 	organisation.RegisterRoutes(protected, organisation.NewService(pool), logger)
+	project.RegisterRoutes(protected, project.NewService(pool), logger)
 	server := &http.Server{
 		Addr:              cfg.httpAddr,
 		Handler:           router,

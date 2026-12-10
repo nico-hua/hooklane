@@ -136,6 +136,46 @@
 .confirm-remove { background: var(--danger); color: white; border: 1px solid transparent; border-radius: 8px; font-weight: 600; padding: 9px 16px; }
 .confirm-remove:hover { filter: brightness(.92); }
 
+.org-actions, .project-heading, .project-pages { display: flex; align-items: center; gap: 10px; }
+.project-entry { text-decoration: none; }
+.project-entry:hover { color: var(--blue); background: #edf4ff; }
+.project-link { color: var(--blue); text-underline-offset: 3px; }
+.project-main { padding-top: clamp(20px, 2.5vw, 34px); }
+.project-back {
+  min-height: 36px;
+  margin-bottom: 16px;
+  padding: 6px 12px;
+  font-size: .85rem;
+  text-decoration: none;
+}
+.project-back .ui-icon { width: 16px; height: 16px; color: var(--blue); }
+.project-back:is(:hover, :focus-visible) { border-color: #acc5f3; color: var(--blue); background: #edf4ff; }
+@media (pointer: coarse), (max-width: 600px) {
+  .project-back { min-height: 44px; }
+}
+.project-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; }
+.project-heading h1 { margin-bottom: 0; }
+.project-org-name { margin-bottom: 4px; font-size: .88rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+.project-list-panel, .project-create, .project-detail { padding: clamp(18px, 2.2vw, 28px); }
+.project-create { margin-bottom: 18px; }
+.project-create h2, .project-detail h2 { margin-bottom: 18px; }
+.project-list { list-style: none; margin: 0; padding: 0; }
+.project-columns, .project-row { display: grid; grid-template-columns: minmax(0, 1fr) 170px; align-items: center; gap: 14px; padding-inline: 12px; }
+.project-columns.manageable, .project-row.manageable { grid-template-columns: minmax(0, 1fr) 170px 56px; }
+.project-columns { min-height: 34px; border-radius: 6px; background: #f3f6fa; color: var(--muted); font-size: .76rem; font-weight: 600; }
+.project-columns > :nth-child(3), .project-row .quiet { justify-self: end; }
+.project-list li + li { border-top: 1px solid var(--line); }
+.project-row { min-height: 52px; padding-block: 6px; }
+.project-row time { color: var(--muted); font-size: .85rem; }
+.project-link { justify-self: start; font-weight: 600; overflow-wrap: anywhere; }
+.project-list .project-name-form { border-radius: 8px; background: var(--canvas); padding: 14px; margin: 3px 0 12px; }
+.project-name-form small { display: block; margin-top: 6px; }
+.project-pages { justify-content: center; border-top: 1px solid var(--line); padding-top: 16px; margin-top: 12px; color: var(--muted); font-size: .88rem; }
+.project-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px 24px; margin-bottom: 22px; }
+.project-detail dt { color: var(--muted); }
+.project-detail dd { overflow-wrap: anywhere; }
+.project-detail dd span { display: block; font-size: .84rem; }
+
 @media (max-width: 800px) {
   .account-layout { grid-template-columns: minmax(0, 1fr); }
 }
@@ -147,7 +187,7 @@
   .work-panel { border-radius: 12px; }
   .organisation-heading { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; }
   .org-icon { width: 40px; height: 40px; border-radius: 10px; }
-  .organisation-heading .invite-toggle { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+  .org-actions { grid-column: 1 / -1; flex-wrap: wrap; margin-top: 4px; }
   .member-roster { margin-top: 16px; padding-top: 12px; }
   .roster-columns, .member-list li { gap: 7px; padding-inline: 6px; }
   .roster-table { --roster-columns: minmax(0, 1fr) 50px; }
@@ -156,4 +196,9 @@
   .work-form-line { flex-wrap: wrap; }
   .work-form-line input { flex: 1 1 180px; }
   .remove-dialog { padding: 21px; }
+  .project-columns { display: none; }
+  .project-row, .project-row.manageable { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 12px 0; }
+  .project-row time { grid-column: 1; grid-row: 2; }
+  .project-row .quiet { grid-column: 2; grid-row: 1 / span 2; }
+  .project-detail dl { gap: 12px; }
 }

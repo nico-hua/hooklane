@@ -2,7 +2,7 @@
 
 Hooklane 提供用户账户和组织协作功能。用户可以注册、登录，创建自己的组织，并通过站内通知接受或拒绝其他组织的邀请。每人最多创建一个组织，也可以作为成员加入多个组织。
 
-组织内的用户可以查看所有成员的邮箱和角色，创建者可以移除普通成员。
+组织内的用户可以查看成员名单和项目。点击组织卡片上的项目入口即可查看列表和详情。创建者还可以移除普通成员、创建项目和修改项目名称。
 
 后端使用 Go、Gin、pgx 和 sqlc，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 一起启动 Web、API、PostgreSQL 和 Redis。
 
@@ -27,7 +27,7 @@ if (!(Test-Path .env)) {
 }
 ```
 
-已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)补建组织与邀请表。
+已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)补齐组织、邀请和项目表。
 
 **2. 启动并验证。**
 
@@ -54,7 +54,9 @@ docker compose ps
 | 目录 | 职责 |
 |---|---|
 | `cmd/api/` | Go 进程入口、配置和依赖装配 |
-| `internal/` | 用户认证、组织与邀请、健康检查、数据库连接和 sqlc 生成的代码 |
+| `internal/organisation/` | 组织、成员与站内邀请 |
+| `internal/project/` | 组织下的项目查询、创建、改名与权限校验 |
+| `internal/auth/`、`internal/health/`、`internal/postgres/` | 用户认证、健康检查和数据库访问 |
 | `sql/` | PostgreSQL 建表脚本和查询源文件 |
 | `tests/` | 使用真实 PostgreSQL 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |

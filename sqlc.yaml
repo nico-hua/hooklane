@@ -4,6 +4,7 @@ sql:
     schema:
       - sql/schema/users.sql
       - sql/schema/organisations.sql
+      - sql/schema/projects.sql
     queries: sql/queries
     gen:
       go:

@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/organisation"
+	"github.com/nico-hua/hooklane/internal/project"
 	"github.com/testcontainers/testcontainers-go"
 	tcpg "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
@@ -63,7 +64,7 @@ func TestOrganisations(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err := tcpg.Run(ctx, "postgres:17.12-bookworm",
-		tcpg.WithOrderedInitScripts(filepath.Join(schema, "users.sql"), filepath.Join(schema, "organisations.sql")),
+		tcpg.WithOrderedInitScripts(filepath.Join(schema, "users.sql"), filepath.Join(schema, "organisations.sql"), filepath.Join(schema, "projects.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {
@@ -81,7 +82,10 @@ func TestOrganisations(t *testing.T) {
 	router := gin.New()
 	key := make([]byte, 32)
 	rand.Read(key)
-	organisation.RegisterRoutes(router.Group("/v1", auth.RequireAccessToken(key)), organisation.NewService(pool), slog.New(slog.DiscardHandler))
+	protected := router.Group("/v1", auth.RequireAccessToken(key))
+	logger := slog.New(slog.DiscardHandler)
+	organisation.RegisterRoutes(protected, organisation.NewService(pool), logger)
+	project.RegisterRoutes(protected, project.NewService(pool), logger)
 	f := orgFixture{pool, router, key}
 	t.Run("authentication", f.authentication)
 	t.Run("creation", f.creation)
@@ -92,6 +96,9 @@ func TestOrganisations(t *testing.T) {
 	t.Run("memberRosterAndRemoval", f.memberRosterAndRemoval)
 	t.Run("expiryAndReinvite", f.expiryAndReinvite)
 	t.Run("concurrentDecisions", f.concurrentDecisions)
+	t.Run("projectLifecycle", f.projectLifecycle)
+	t.Run("projectScope", f.projectScope)
+	t.Run("projectPagination", f.projectPagination)
 }
 
 // acceptRollback 验证新增成员失败时，邀请仍可处理，随后重试能完成接受。
@@ -221,6 +228,8 @@ func (f orgFixture) authentication(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", orgPath}, {"POST", orgPath}, {"POST", orgPath + "/" + id + "/invites"},
 		{"GET", orgPath + "/" + id + "/members"}, {"DELETE", orgPath + "/" + id + "/members/" + id},
+		{"GET", orgPath + "/" + id + "/projects"}, {"POST", orgPath + "/" + id + "/projects"},
+		{"GET", orgPath + "/" + id + "/projects/" + id}, {"PATCH", orgPath + "/" + id + "/projects/" + id},
 		{"GET", inboxPath}, {"POST", inboxPath + "/" + id + "/accept"}, {"POST", inboxPath + "/" + id + "/decline"},
 	} {
 		expectOrgStatus(t, f.call(t.Context(), route.method, route.path, "", ""), 401, "invalid_token")

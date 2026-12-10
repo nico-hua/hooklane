@@ -33,6 +33,14 @@ type OrganisationMember struct {
 	JoinedAt       pgtype.Timestamptz
 }
 
+type Project struct {
+	ID             pgtype.UUID
+	OrganisationID pgtype.UUID
+	Name           string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type User struct {
 	ID           pgtype.UUID
 	Email        string

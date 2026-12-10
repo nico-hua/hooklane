@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const paths = {
+  'arrow-left': 'M20 12H4 M11 5l-7 7 7 7',
   building: 'M4 21V5l11-2v18 M15 9h5v12 M2 21h20 M8 8h1 M8 12h1 M8 16h1 M12 7h.1 M12 11h.1 M12 15h.1',
   users: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M17 4a4 4 0 0 1 0 7 M20 20v-2a4 4 0 0 0-3-4',
   refresh: 'M20 5v5h-5 M4 19v-5h5 M5 9a8 8 0 0 1 13-4l2 3 M4 16l2 3a8 8 0 0 0 13-4',

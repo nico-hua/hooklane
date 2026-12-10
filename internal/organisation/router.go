@@ -1,20 +1,14 @@
 package organisation
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
-	"time"
-	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/httpapi"
 )
 
 type handler struct {
@@ -25,7 +19,7 @@ type handler struct {
 // RegisterRoutes 在已挂载 RequireAccessToken 的 /v1 分组下注册组织与通知接口。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	routes := protected.Group("", withTimeout)
+	routes := protected.Group("", httpapi.WithTimeout)
 	routes.POST("/organisations", h.create)
 	routes.GET("/organisations", h.list)
 	routes.GET("/organisations/:id/members", h.members)
@@ -36,32 +30,10 @@ func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.L
 	routes.POST("/me/organisation-invites/:id/decline", h.respond(false))
 }
 
-// withTimeout 为当前请求的数据库操作共用五秒期限，客户端断开也会取消等待。
-func withTimeout(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-	defer cancel()
-	c.Request = c.Request.WithContext(ctx)
-	c.Next()
-}
-
-// readInput 只接受一个限长的 UTF-8 JSON 对象，并拒绝客户端额外指定身份或角色。
-func readInput(c *gin.Context, dst any) error {
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
-	if err != nil || !utf8.Valid(body) {
-		return ErrInvalidInput
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
-		return ErrInvalidInput
-	}
-	return nil
-}
-
-// resourceID 解析路径中的 UUID，无效标识与不存在的资源返回相同结果。
+// resourceID 按组织接口约定将无效路径标识视为资源不存在。
 func resourceID(raw string) (pgtype.UUID, error) {
-	var id pgtype.UUID
-	if err := id.Scan(raw); err != nil || !strings.EqualFold(id.String(), raw) {
+	id, ok := httpapi.ParseUUID(raw)
+	if !ok {
 		return pgtype.UUID{}, ErrNotFound
 	}
 	return id, nil
@@ -72,8 +44,8 @@ func (h handler) create(c *gin.Context) {
 	var input struct {
 		Name string `json:"name"`
 	}
-	if err := readInput(c, &input); err != nil {
-		h.fail(c, err)
+	if !httpapi.ReadInput(c, &input) {
+		h.fail(c, ErrInvalidInput)
 		return
 	}
 	org, err := h.service.Create(c.Request.Context(), auth.UserID(c), input.Name)
@@ -138,8 +110,8 @@ func (h handler) invite(c *gin.Context) {
 	var input struct {
 		Email string `json:"email"`
 	}
-	if err := readInput(c, &input); err != nil {
-		h.fail(c, err)
+	if !httpapi.ReadInput(c, &input) {
+		h.fail(c, ErrInvalidInput)
 		return
 	}
 	invite, err := h.service.Invite(c.Request.Context(), auth.UserID(c), id, input.Email)

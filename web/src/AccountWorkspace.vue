@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import InviteInbox from './InviteInbox.vue'
 import MemberRoster from './MemberRoster.vue'
+import ProjectPage from './ProjectPage.vue'
+import { projectHref, readProjectRoute } from './projectRoutes'
 import { message } from './message'
 import { errorMessage, needsRefresh, useAccountList, type Organisation } from './organisations'
 import { APIError, type SessionRequest, type User } from './session'
@@ -13,6 +15,8 @@ const emit = defineEmits<{ logout: [] }>()
 const path = '/v1/organisations'
 const { items: organisations, loading, error, refresh } = useAccountList<Organisation>(props.request, path)
 const ownedOrganisation = computed(() => organisations.value.find(org => org.role_type === 'owner')?.id)
+const route = ref(readProjectRoute())
+const selectedOrganisation = computed(() => organisations.value.find(org => org.id.toLowerCase() === route.value?.organisationID))
 const name = ref('')
 const email = ref('')
 const inviteExpanded = ref(false)
@@ -23,7 +27,26 @@ watch(ownedOrganisation, () => {
   inviteExpanded.value = false
   email.value = ''
 })
-onBeforeUnmount(() => { active = false })
+onMounted(() => window.addEventListener('popstate', syncRoute))
+onBeforeUnmount(() => {
+  active = false
+  window.removeEventListener('popstate', syncRoute)
+})
+
+function syncRoute() {
+  route.value = readProjectRoute()
+  message.clear()
+  void refresh()
+}
+
+function navigate(event: MouseEvent) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const link = event.currentTarget as HTMLAnchorElement
+  event.preventDefault()
+  window.history.pushState(null, '', link.pathname)
+  syncRoute()
+  window.scrollTo(0, 0)
+}
 
 async function toggleInvite(org: Organisation) {
   inviteExpanded.value = !inviteExpanded.value
@@ -82,7 +105,22 @@ function logout() {
         <InviteInbox :request="request" @organisations-changed="refresh" />
       </div>
     </header>
-    <main class="account-main">
+    <main v-if="route" class="account-main project-main">
+      <a class="secondary project-back" href="/" @click="navigate">
+        <Icon name="arrow-left" />返回组织列表
+      </a>
+      <p v-if="loading" class="work-panel work-empty detail" role="status">正在加载组织…</p>
+      <div v-else-if="error" class="work-panel work-error">
+        <p class="message error" role="alert">{{ error }}</p>
+        <button class="secondary" type="button" @click="refresh">重新加载组织</button>
+      </div>
+      <div v-else-if="!selectedOrganisation" class="work-panel work-error">
+        <p class="message error" role="alert">资源不存在或不可访问。</p>
+      </div>
+      <ProjectPage v-else :key="projectHref(selectedOrganisation.id, route.projectID)" :org="selectedOrganisation"
+        :project-id="route.projectID" :request="request" @navigate="navigate" />
+    </main>
+    <main v-else class="account-main">
       <h1 id="org-title">我的组织</h1>
       <div class="account-layout">
         <section class="organisation-section" aria-labelledby="org-title">
@@ -99,10 +137,13 @@ function logout() {
                   <h2>{{ org.name }}</h2>
                   <p class="org-role">我的角色 <span aria-hidden="true">·</span> <strong>{{ org.role_type === 'owner' ? '创建者' : '成员' }}</strong></p>
                 </div>
-                <button v-if="org.role_type === 'owner'" class="action invite-toggle" type="button"
-                  :aria-controls="'invite-' + org.id" :aria-expanded="inviteExpanded" :disabled="!!pending || loading" @click="toggleInvite(org)">
-                  <Icon name="user-plus" />邀请成员
-                </button>
+                <div class="org-actions">
+                  <a class="secondary project-entry" :href="projectHref(org.id)" @click="navigate">项目列表</a>
+                  <button v-if="org.role_type === 'owner'" class="action invite-toggle" type="button"
+                    :aria-controls="'invite-' + org.id" :aria-expanded="inviteExpanded" :disabled="!!pending || loading" @click="toggleInvite(org)">
+                    <Icon name="user-plus" />邀请成员
+                  </button>
+                </div>
               </div>
               <MemberRoster :key="org.role_type" :organisation="org" :request="request" :checking-access="loading" @access-changed="refresh" />
               <form v-if="org.role_type === 'owner'" v-show="inviteExpanded" :id="'invite-' + org.id" class="invite-form" @submit.prevent="submitOrganisation(org)">
