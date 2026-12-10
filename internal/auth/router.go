@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type handler struct {
@@ -31,7 +30,7 @@ func RegisterRoutes(router gin.IRoutes, service *Service, logger *slog.Logger) {
 func (h handler) me(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
-	user, err := h.service.CurrentUser(ctx, c.MustGet(userIDKey).(pgtype.UUID))
+	user, err := h.service.CurrentUser(ctx, UserID(c))
 	if errors.Is(err, errUserGone) {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": "invalid_token"})
 		return

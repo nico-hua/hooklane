@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/health"
+	"github.com/nico-hua/hooklane/internal/organisation"
 	"github.com/nico-hua/hooklane/internal/postgres"
 	"github.com/nico-hua/hooklane/internal/postgres/userdb"
 )
@@ -51,6 +52,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	auth.RegisterRoutes(router, users, logger)
+	protected := router.Group("/v1", auth.RequireAccessToken(cfg.signingKey))
+	organisation.RegisterRoutes(protected, organisation.NewService(pool), logger)
 	server := &http.Server{
 		Addr:              cfg.httpAddr,
 		Handler:           router,

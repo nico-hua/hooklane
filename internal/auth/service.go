@@ -39,8 +39,8 @@ func NewService(users *userdb.Queries, key []byte) (*Service, error) {
 	return &Service{users: users, key: key}, nil
 }
 
-// normalizeEmail 统一注册与登录的邮箱表示，只接受单个纯邮箱地址。
-func normalizeEmail(raw string) (string, error) {
+// NormalizeEmail 统一注册、登录和站内邀请的邮箱表示，只接受单个纯邮箱地址。
+func NormalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
 	if email == "" || len(email) > 254 {
 		return "", errInvalidInput
@@ -73,7 +73,7 @@ func (s *Service) CurrentUser(ctx context.Context, id pgtype.UUID) (PublicUser, 
 
 // Register 先对原始密码生成哈希，再由单条 INSERT 和唯一约束裁决并发注册。
 func (s *Service) Register(ctx context.Context, email, password string) (PublicUser, error) {
-	email, err := normalizeEmail(email)
+	email, err := NormalizeEmail(email)
 	if err != nil || len(password) > 72 || utf8.RuneCountInString(password) < 8 {
 		return PublicUser{}, errInvalidInput
 	}
@@ -104,7 +104,7 @@ type AccessToken struct {
 
 // Login 只读查询账号并比较原始密码；验证通过后以用户 UUID 为主体签发 HS256 令牌。
 func (s *Service) Login(ctx context.Context, email, password string) (AccessToken, error) {
-	email, err := normalizeEmail(email)
+	email, err := NormalizeEmail(email)
 	if err != nil {
 		return AccessToken{}, err
 	}

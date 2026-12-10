@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, onMounted, onBeforeUnmount } from 'vue'
 import BrandPanel from './BrandPanel.vue'
+import AccountWorkspace from './AccountWorkspace.vue'
+import { sessionRequest, type SessionRequest, type User } from './session'
 
-interface User { id: string; email: string; created_at: string }
 type Stage = 'form' | 'checking' | 'retry' | 'account'
 type Mode = 'login' | 'register'
 const tokenKey = 'hooklane.access_token'
@@ -14,6 +15,8 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const user = ref<User | null>(null)
+const request = shallowRef<SessionRequest>()
+let session: AbortController | undefined
 let revision = 0
 
 function selectMode(next: Mode) {
@@ -24,6 +27,8 @@ function selectMode(next: Mode) {
 }
 
 function showLogin(message = '') {
+  session?.abort()
+  request.value = undefined
   user.value = null
   selectMode('login')
   notice.value = message
@@ -39,6 +44,7 @@ function logout() {
 
 async function restore() {
   const current = ++revision
+  session?.abort()
   busy.value = false
   user.value = null
   password.value = ''
@@ -48,24 +54,19 @@ async function restore() {
     return
   }
   stage.value = 'checking'
+  session = new AbortController()
+  const authenticated = sessionRequest(token, session.signal, code => {
+    if (current !== revision || token !== localStorage.getItem(tokenKey)) return
+    ++revision
+    localStorage.removeItem(tokenKey)
+    showLogin(code === 'token_expired' ? '登录已过期，请重新登录' : '')
+  })
   try {
-    const res = await fetch('/v1/auth/me', {
-      headers: { Authorization: 'Bearer ' + token },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10000),
-    })
-    if (current !== revision) return
-    if (res.status === 401) {
-      const body = await res.json().catch(() => null)
-      if (current !== revision) return
-      localStorage.removeItem(tokenKey)
-      showLogin(body?.code === 'token_expired' ? '登录已过期，请重新登录' : '')
-      return
-    }
-    if (!res.ok) throw new Error()
+    const res = await authenticated('/v1/auth/me')
     const profile: User = await res.json()
     if (current !== revision) return
     user.value = profile
+    request.value = authenticated
     stage.value = 'account'
   } catch {
     if (current === revision) stage.value = 'retry'
@@ -120,12 +121,14 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   ++revision
+  session?.abort()
   window.removeEventListener('storage', syncSession)
 })
 </script>
 
 <template>
-  <main class="shell">
+  <AccountWorkspace v-if="stage === 'account' && user && request" :user="user" :request="request" @logout="logout" />
+  <main v-else class="shell">
     <BrandPanel />
     <section class="workspace" aria-labelledby="panel-title">
       <div class="panel">
@@ -158,15 +161,6 @@ onBeforeUnmount(() => {
           <h1 id="panel-title" class="state-title">暂时无法验证登录状态</h1>
           <p class="detail">请检查网络连接，或稍后重试。</p>
           <button class="primary" @click="restore">重试 <span aria-hidden="true">↗</span></button>
-        </template>
-        <template v-else-if="user">
-          <h1 id="panel-title">账户信息</h1>
-          <dl>
-            <dt>邮箱</dt><dd>{{ user.email }}</dd>
-            <dt>用户 ID</dt><dd class="mono">{{ user.id }}</dd>
-            <dt>注册时间</dt><dd><time :datetime="user.created_at">{{ new Date(user.created_at).toLocaleString('zh-CN') }}</time></dd>
-          </dl>
-          <button class="primary" @click="logout">退出登录 <span aria-hidden="true">↗</span></button>
         </template>
       </div>
     </section>

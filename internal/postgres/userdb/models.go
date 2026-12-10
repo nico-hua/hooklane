@@ -8,6 +8,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Organisation struct {
+	ID        pgtype.UUID
+	Name      string
+	OwnerID   pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+}
+
+type OrganisationInvite struct {
+	ID             pgtype.UUID
+	OrganisationID pgtype.UUID
+	InviterID      pgtype.UUID
+	InviteeID      pgtype.UUID
+	Status         string
+	CreatedAt      pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	RespondedAt    pgtype.Timestamptz
+}
+
+type OrganisationMember struct {
+	OrganisationID pgtype.UUID
+	UserID         pgtype.UUID
+	RoleType       string
+	JoinedAt       pgtype.Timestamptz
+}
+
 type User struct {
 	ID           pgtype.UUID
 	Email        string

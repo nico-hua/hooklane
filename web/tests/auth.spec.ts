@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -192,4 +192,100 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
   await expect(page.getByRole('button', { name: '登录账户' })).toBeInViewport()
   expect(checks).toBe(countAfterLogout)
   expect(leaked || jwtText.test(compose('logs', '--no-color', 'api'))).toBe(false)
+})
+
+test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ browser }) => {
+  const a = await browser.newContext()
+  const b = await browser.newContext()
+  const alice = await a.newPage()
+  const bob = await b.newPage()
+  const emailA = 'owner-a@example.com'
+  const emailB = 'member-b@example.com'
+  const orgA = '春雨工作室'
+  const orgB = '星图小组'
+
+  async function signUp(page: Page, email: string) {
+    const password = randomBytes(18).toString('hex')
+    await page.goto(webOrigin)
+    await page.getByRole('button', { name: '注册', exact: true }).click()
+    await page.getByLabel('邮箱', { exact: true }).fill(email)
+    await page.getByLabel('密码', { exact: true }).fill(password)
+    await page.getByRole('button', { name: '注册账户' }).click()
+    await expect(page.getByRole('status')).toHaveText('注册成功，请登录')
+    await page.getByLabel('密码', { exact: true }).fill(password)
+    await page.getByRole('button', { name: '登录账户' }).click()
+    await expect(page.getByRole('heading', { name: '我的组织' })).toBeVisible()
+  }
+
+  async function create(page: Page, name: string) {
+    const field = page.getByLabel('组织名称', { exact: true })
+    await field.fill(name)
+    await field.press('Enter')
+    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await expect(page.getByText('创建者', { exact: true })).toBeVisible()
+  }
+
+  async function invite(page: Page, email: string) {
+    const field = page.getByLabel('受邀人邮箱', { exact: true })
+    await field.fill(email)
+    const sent = page.waitForResponse(res => res.url().endsWith('/invites') && res.request().method() === 'POST')
+    await page.getByRole('button', { name: '发送邀请', exact: true }).click()
+    expect((await sent).status()).toBe(201)
+  }
+
+  async function respond(page: Page, organisation: string, inviter: string, accept: boolean) {
+    const bell = page.getByRole('button', { name: /^通知/ })
+    await bell.click()
+    await expect(bell).toHaveAccessibleName(/1 条待处理邀请/)
+    const panelTitle = page.getByRole('heading', { name: '组织邀请', exact: true })
+    await expect(panelTitle).toBeVisible()
+    const item = page.getByRole('listitem').filter({ hasText: inviter }).filter({ hasText: organisation })
+    await expect(item.locator('time').first()).toBeVisible()
+    const done = page.waitForResponse(res => res.url().endsWith(accept ? '/accept' : '/decline'))
+    await item.getByRole('button', { name: accept ? '接受' : '拒绝', exact: true }).click()
+    expect((await done).status()).toBe(204)
+    await expect(bell).toHaveAccessibleName(/0 条待处理邀请/)
+    await expect(item).toHaveCount(0)
+    if (await panelTitle.isVisible()) await bell.click()
+  }
+
+  try {
+    await Promise.all([signUp(alice, emailA), signUp(bob, emailB)])
+    await create(alice, orgA)
+    const recipient = alice.getByLabel('受邀人邮箱')
+    const send = alice.getByRole('button', { name: '发送邀请' })
+    await recipient.fill('unregistered@example.com')
+    await send.click()
+    await expect(alice.getByRole('alert')).toHaveText('该邮箱尚未注册。')
+    await invite(alice, emailB)
+    await recipient.fill(emailB)
+    await send.click()
+    await expect(alice.getByRole('alert')).toHaveText('该用户已有待处理的邀请。')
+    await respond(bob, orgA, emailA, true)
+    await expect(bob.getByText(orgA, { exact: true })).toBeVisible()
+    await expect(bob.getByText('成员', { exact: true })).toBeVisible()
+    await expect(bob.getByRole('button', { name: '发送邀请', exact: true })).toHaveCount(0)
+    await send.click()
+    await expect(alice.getByRole('alert')).toHaveText('该用户已经是组织成员。')
+    await create(bob, orgB)
+    await invite(bob, emailA)
+    const otherTab = await a.newPage()
+    await otherTab.goto(webOrigin)
+    const otherBell = otherTab.getByRole('button', { name: /^通知/ })
+    await otherBell.click()
+    await expect(otherBell).toHaveAccessibleName(/1 条待处理邀请/)
+    await respond(alice, orgB, emailB, false)
+    await otherTab.getByRole('button', { name: '接受', exact: true }).click()
+    await expect(otherTab.getByRole('alert')).toHaveText('这条邀请已处理。')
+    await expect(otherBell).toHaveAccessibleName(/0 条待处理邀请/)
+    await otherTab.close()
+    await alice.reload()
+    await expect(alice.getByText(orgA, { exact: true })).toBeVisible()
+    await expect(alice.getByText(orgB, { exact: true })).toHaveCount(0)
+    const rows = compose('exec', '-T', 'postgres', 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'verify',
+      '-d', 'verify', '-c', "SELECT i.status, EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id=i.organisation_id AND m.user_id=i.invitee_id) FROM organisation_invites i JOIN users u ON u.id=i.invitee_id WHERE u.email='owner-a@example.com'")
+    expect(rows).toBe('declined|f')
+  } finally {
+    await Promise.all([a.close(), b.close()])
+  }
 })

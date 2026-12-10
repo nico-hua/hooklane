@@ -12,6 +12,11 @@ import (
 
 const userIDKey = "hooklane.auth.userID"
 
+// UserID 读取 RequireAccessToken 已验证的用户身份，供受保护的路由使用。
+func UserID(c *gin.Context) pgtype.UUID {
+	return c.MustGet(userIDKey).(pgtype.UUID)
+}
+
 // RequireAccessToken 校验请求的 Bearer 令牌，将已验证的用户 UUID 传给后续处理函数。
 func RequireAccessToken(key []byte) gin.HandlerFunc {
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
