@@ -25,7 +25,12 @@ func WithTimeout(c *gin.Context) {
 
 // ReadInput 读取一个不超过 4096 字节的 UTF-8 JSON 请求体，遇到未知字段或多余内容时返回 false。
 func ReadInput(c *gin.Context, dst any) bool {
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	return ReadLimitedInput(c, dst, 4096)
+}
+
+// ReadLimitedInput 在调用接口的字节上限内解码一个 UTF-8 JSON 值。
+func ReadLimitedInput(c *gin.Context, dst any, limit int64) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if err != nil || !utf8.Valid(body) {
 		return false
 	}

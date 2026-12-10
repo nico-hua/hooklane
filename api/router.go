@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/health"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
@@ -23,6 +24,7 @@ type Dependencies struct {
 	Members       *organisationmembers.Service
 	Invites       *organisationinvites.Service
 	Projects      *projects.Service
+	Endpoints     *endpoints.Service
 }
 
 // NewRouter 创建 Gin Engine，在统一的版本前缀下分别挂载公开和需要 JWT 的接口。
@@ -36,5 +38,6 @@ func NewRouter(d Dependencies) *gin.Engine {
 	organisationmembers.RegisterRoutes(protected, d.Members, d.Logger)
 	organisationinvites.RegisterRoutes(protected, d.Invites, d.Logger)
 	projects.RegisterRoutes(protected, d.Projects, d.Logger)
+	endpoints.RegisterRoutes(protected, d.Endpoints, d.Logger)
 	return engine
 }

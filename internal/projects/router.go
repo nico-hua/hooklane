@@ -3,8 +3,6 @@ package projects
 import (
 	"log/slog"
 	"net/http"
-	"net/url"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -72,22 +70,6 @@ func (h handler) saveProject(c *gin.Context) {
 	c.JSON(status, project)
 }
 
-// pageNumber 读取单个非负十进制分页参数，仅当参数缺失时使用默认值。
-func pageNumber(query url.Values, key string, fallback int64) (int64, error) {
-	values, exists := query[key]
-	if !exists {
-		return fallback, nil
-	}
-	if len(values) != 1 {
-		return 0, errProjectInput
-	}
-	n, err := strconv.ParseInt(values[0], 10, 64)
-	if err != nil || n < 0 {
-		return 0, errProjectInput
-	}
-	return n, nil
-}
-
 // projects 校验组织标识及分页参数，返回当前成员可见的项目数组。
 func (h handler) projects(c *gin.Context) {
 	orgID, ok := httpapi.ParseUUID(c.Param("id"))
@@ -95,22 +77,12 @@ func (h handler) projects(c *gin.Context) {
 		h.fail(c, errProjectInput)
 		return
 	}
-	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	limit, offset, err := httpapi.ParsePage(c.Request.URL.RawQuery)
 	if err != nil {
 		h.fail(c, errProjectInput)
 		return
 	}
-	limit, err := pageNumber(query, "limit", 50)
-	if err != nil || limit < 1 || limit > 100 {
-		h.fail(c, errProjectInput)
-		return
-	}
-	offset, err := pageNumber(query, "offset", 0)
-	if err != nil {
-		h.fail(c, errProjectInput)
-		return
-	}
-	items, err := h.service.Projects(c.Request.Context(), auth.UserID(c), orgID, int32(limit), offset)
+	items, err := h.service.Projects(c.Request.Context(), auth.UserID(c), orgID, limit, offset)
 	if err != nil {
 		h.fail(c, err)
 		return

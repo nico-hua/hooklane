@@ -18,13 +18,13 @@ function submit() {
 </script>
 
 <template>
-  <form class="project-name-form" @submit.prevent="submit" @keydown.esc="rename && !busy && emit('cancel')">
+  <form class="project-name-form" @submit.prevent="submit">
     <label :for="id">{{ rename ? '新项目名称' : '项目名称' }}</label>
     <div class="work-form-line">
       <input :id="id" ref="field" v-model="name" required autocomplete="off" :disabled="busy"
         :aria-invalid="length > 100" :aria-describedby="length > 100 ? id + '-hint' : undefined">
-      <button class="action" :disabled="busy || !valid">{{ rename ? '保存名称' : '创建项目' }}</button>
       <button v-if="rename" class="secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
+      <button class="action" :disabled="busy || !valid">{{ rename ? '保存名称' : '创建项目' }}</button>
     </div>
     <small v-if="length > 100" :id="id + '-hint'" class="message error">项目名称最多 100 个字符。</small>
   </form>

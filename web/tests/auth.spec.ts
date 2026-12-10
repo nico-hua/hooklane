@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -275,6 +275,8 @@ test('创建组织、处理邀请、查看名单和移除成员', async ({ brows
     await send.click()
     await expect(alice.getByRole('alert')).toHaveText('该邮箱尚未注册。')
     await invite(alice, emailB)
+    await expect(alice.getByRole('dialog', { name: '邀请成员' })).toBeHidden()
+    await alice.getByRole('button', { name: '邀请成员', exact: true }).click()
     await recipient.fill(emailB)
     await send.click()
     await expect(alice.getByRole('alert')).toHaveText('该用户已有待处理的邀请。')
@@ -284,6 +286,9 @@ test('创建组织、处理邀请、查看名单和移除成员', async ({ brows
     await expect(bob.getByRole('button', { name: '发送邀请', exact: true })).toHaveCount(0)
     await send.click()
     await expect(alice.getByRole('alert')).toHaveText('该用户已经是组织成员。')
+    await expect(send).toBeEnabled()
+    await recipient.press('Escape')
+    await expect(alice.getByRole('dialog', { name: '邀请成员' })).toBeHidden()
     await create(bob, orgB)
     await invite(bob, emailA)
     const otherTab = await a.newPage()
@@ -344,34 +349,34 @@ test('创建组织、处理邀请、查看名单和移除成员', async ({ brows
   }
 })
 
+// 用公开接口准备测试账号，再用真实凭据建立独立的浏览器会话。
+async function account(request: APIRequestContext, email: string, password: string) {
+  const data = { email, password }
+  const registered = await request.post(apiOrigin + '/v1/auth/register', { data })
+  expect(registered.status()).toBe(201)
+  const login = await request.post(apiOrigin + '/v1/auth/login', { data })
+  expect(login.status()).toBe(200)
+  return { Authorization: 'Bearer ' + (await login.json()).access_token }
+}
+async function login(page: Page, email: string, password: string) {
+  await page.goto(webOrigin)
+  await page.getByLabel('邮箱', { exact: true }).fill(email)
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录账户' }).click()
+}
+
 test('创建者管理项目、成员只读、组织切换及详情直达', async ({ browser, request }) => {
   const alice = await browser.newPage()
   const bob = await browser.newPage()
   const password = randomBytes(18).toString('hex')
   const emailA = 'alice-projects@example.com'
   const emailB = 'bob-projects@example.com'
-
-  // 用公开接口准备两个组织及成员关系，浏览器使用各自真实登录产生的会话。
-  async function account(email: string) {
-    const data = { email, password }
-    const registered = await request.post(apiOrigin + '/v1/auth/register', { data })
-    expect(registered.status()).toBe(201)
-    const login = await request.post(apiOrigin + '/v1/auth/login', { data })
-    expect(login.status()).toBe(200)
-    return { Authorization: 'Bearer ' + (await login.json()).access_token }
-  }
-  async function login(page: Page, email: string) {
-    await page.goto(webOrigin)
-    await page.getByLabel('邮箱', { exact: true }).fill(email)
-    await page.getByLabel('密码', { exact: true }).fill(password)
-    await page.getByRole('button', { name: '登录账户' }).click()
-  }
   function enterProjects(page: Page, organisation: string) {
     return page.locator('.organisation-card').filter({ has: page.getByRole('heading', { name: organisation, exact: true }) })
       .getByRole('link', { name: '项目列表' }).click()
   }
   try {
-    const [a, b] = await Promise.all([account(emailA), account(emailB)])
+    const [a, b] = await Promise.all([account(request, emailA, password), account(request, emailB, password)])
     const orgs = apiOrigin + '/v1/organisations'
     const first = await request.post(orgs, { headers: a, data: { name: '支付小组' } })
     const second = await request.post(orgs, { headers: b, data: { name: '结算小组' } })
@@ -384,7 +389,7 @@ test('创建者管理项目、成员只读、组织切换及详情直达', async
     const accepted = await request.post(apiOrigin + '/v1/me/organisation-invites/' + (await invitation.json()).id + '/accept', { headers: b })
     expect(accepted.status()).toBe(204)
 
-    await Promise.all([login(alice, emailA), login(bob, emailB)])
+    await Promise.all([login(alice, emailA, password), login(bob, emailB, password)])
     await enterProjects(alice, '支付小组')
     await expect(alice.getByText('暂无项目', { exact: true })).toBeVisible()
     const name = alice.getByLabel('项目名称', { exact: true })
@@ -400,13 +405,14 @@ test('创建者管理项目、成员只读、组织切换及详情直达', async
     const otherProject = await request.post(`${orgs}/${orgA}/projects`, { headers: a, data: { name: '月末核对' } })
     expect(otherProject.status()).toBe(201)
     await alice.getByRole('button', { name: '改名', exact: true }).click()
-    const newName = alice.getByLabel('新项目名称')
+    const renameDialog = alice.getByRole('dialog', { name: '项目改名' })
+    const newName = renameDialog.getByLabel('新项目名称')
     await newName.fill('月末核对')
     const conflict = alice.waitForResponse(res => res.request().method() === 'PATCH' && res.url().includes('/projects/'))
     await alice.getByRole('button', { name: '保存名称' }).click()
     expect((await conflict).status()).toBe(409)
     await expect(newName).toHaveValue('月末核对')
-    await expect(alice.getByText('本组织已存在同名项目', { exact: true })).toBeVisible()
+    await expect(renameDialog.getByRole('alert')).toHaveText('本组织已存在同名项目')
     await newName.fill('支付生产')
     await alice.getByRole('button', { name: '保存名称' }).click()
     await alice.getByRole('link', { name: '支付生产', exact: true }).click()
@@ -414,6 +420,10 @@ test('创建者管理项目、成员只读、组织切换及详情直达', async
     expect(new URL(detail).pathname).toMatch(new RegExp('^/organisations/' + orgA + '/projects/[0-9a-f-]{36}$'))
     await alice.reload()
     await expect(alice.getByRole('heading', { name: '支付生产', exact: true })).toBeVisible()
+    await alice.getByRole('button', { name: '改名', exact: true }).click()
+    await expect(newName).toHaveValue('支付生产')
+    await renameDialog.getByRole('button', { name: '取消' }).click()
+    await expect(renameDialog).toBeHidden()
     await expect(alice.getByText(new URL(detail).pathname.split('/').pop()!, { exact: true })).toBeVisible()
 
     await enterProjects(bob, '支付小组')
@@ -441,5 +451,182 @@ test('创建者管理项目、成员只读、组织切换及详情直达', async
     await expect(bob.getByRole('heading', { name: '我的组织' })).toBeVisible()
   } finally {
     await Promise.all([alice.close(), bob.close()])
+  }
+})
+
+test('端点创建与编辑、停用恢复、成员只读及项目切换', async ({ browser, request }) => {
+  const owner = await browser.newPage()
+  const member = await browser.newPage()
+  const password = randomBytes(18).toString('hex')
+  const ownerEmail = 'owner-endpoints@example.com'
+  const memberEmail = 'member-endpoints@example.com'
+  const target = 'https://deliveries.example.invalid/webhook'
+  let targetRequests = 0
+  async function verifyNoDelivery(page: Page) {
+    await page.route('https://deliveries.example.invalid/**', route => {
+      targetRequests++
+      return route.abort()
+    })
+  }
+  try {
+    const [a, b] = await Promise.all([account(request, ownerEmail, password), account(request, memberEmail, password)])
+    const org = await request.post(apiOrigin + '/v1/organisations', { headers: a, data: { name: '端点测试组织' } })
+    expect(org.status()).toBe(201)
+    const orgID = (await org.json()).id
+    const organisation = '/organisations/' + orgID
+    const projects = organisation + '/projects'
+    const invite = await request.post(apiOrigin + '/v1' + organisation + '/invites', { headers: a, data: { email: memberEmail } })
+    expect(invite.status()).toBe(201)
+    expect((await request.post(apiOrigin + '/v1/me/organisation-invites/' + (await invite.json()).id + '/accept', { headers: b })).status()).toBe(204)
+    const detailPaths: string[] = []
+    for (const name of ['入账项目', '审计项目']) {
+      const response = await request.post(apiOrigin + '/v1' + projects, { headers: a, data: { name } })
+      expect(response.status()).toBe(201)
+      detailPaths.push(projects + '/' + (await response.json()).id)
+    }
+    const first = detailPaths[0]
+    const second = detailPaths[1]
+    const collection = '/v1' + first + '/endpoints'
+    const panel = (page: Page) => page.getByRole('region', { name: '端点', exact: true })
+    await Promise.all([verifyNoDelivery(owner), verifyNoDelivery(member)])
+    await Promise.all([login(owner, ownerEmail, password), login(member, memberEmail, password)])
+    await Promise.all([owner, member].map(page => expect(page.getByRole('heading', { name: '我的组织' })).toBeVisible()))
+
+    await owner.route('**' + collection + '?*', route => route.abort('internetdisconnected'), { times: 1 })
+    await owner.goto(webOrigin + first)
+    const area = panel(owner)
+    await area.getByRole('button', { name: '重新加载端点' }).click()
+    await expect(area.getByText('暂无端点', { exact: true })).toBeVisible()
+    await area.getByRole('button', { name: '创建端点' }).click()
+    const form = owner.getByRole('dialog', { name: /^(创建|编辑)端点$/ })
+    const name = form.getByLabel('端点名称')
+    const url = form.getByLabel('目标 URL')
+    const description = form.getByLabel('描述')
+    const submit = form.getByRole('button', { name: '保存端点' })
+    await expect(name).toBeFocused()
+    await name.fill('订单回调')
+    await url.fill('https://user@deliveries.example.invalid/webhook')
+    await expect(submit).toBeDisabled()
+    await url.fill(target)
+    await description.fill('初始说明')
+    const added = owner.waitForResponse(r => new URL(r.url()).pathname === collection && r.request().method() === 'POST')
+    await submit.click()
+    const created = await added
+    expect(created.status()).toBe(201)
+    expect(created.request().postDataJSON()).toEqual({ name: '订单回调', target_url: target, description: '初始说明' })
+    const stored = await request.get(apiOrigin + collection, { headers: a })
+    expect(stored.status()).toBe(200)
+    const persisted = await stored.json()
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0]).toMatchObject({ name: '订单回调', target_url: target, description: '初始说明', status: 'active' })
+    const item = collection + '/' + persisted[0].id
+    const existing = await request.post(apiOrigin + collection, { headers: a, data: { name: '保留名称', target_url: target } })
+    expect(existing.status()).toBe(201)
+
+    await area.getByRole('button', { name: '创建端点' }).click()
+    await name.fill('订单回调')
+    await url.fill(target)
+    await description.fill('要保留的描述')
+    await submit.click()
+    await expect(owner.getByRole('alert')).toHaveText('本项目已存在同名端点')
+    await expect(name).toHaveValue('订单回调')
+    await expect(description).toHaveValue('要保留的描述')
+    await form.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(form).toBeHidden()
+    const toggle = owner.getByRole('switch', { name: '订单回调 启用状态' })
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    const dialog = owner.getByRole('dialog', { name: '停用端点' })
+    await dialog.getByRole('button', { name: '确认停用' }).click()
+    await expect(toggle).not.toBeChecked()
+    await expect(area.getByRole('list', { name: '端点列表' })).toBeVisible()
+    await toggle.press('Space')
+    await expect(toggle).toBeChecked()
+    const loadDetail = owner.waitForResponse(r => new URL(r.url()).pathname === item && r.request().method() === 'GET')
+    await area.getByRole('button', { name: '订单回调', exact: true }).click()
+    expect((await loadDetail).status()).toBe(200)
+    await expect(area.getByText('初始说明')).toBeVisible()
+    await area.getByRole('button', { name: '编辑端点' }).click()
+    const save = form.getByRole('button', { name: '保存修改' })
+    await expect(save).toBeDisabled()
+    await name.fill('保留名称')
+    const collision = owner.waitForResponse(r => new URL(r.url()).pathname === item && r.request().method() === 'PATCH')
+    await save.click()
+    expect((await collision).status()).toBe(409)
+    await expect(name).toHaveValue('保留名称')
+    await expect(description).toHaveValue('初始说明')
+    await name.fill('订单回调')
+    await description.fill('')
+    async function verifyPatch(control: typeof toggle, expected: object) {
+      const response = owner.waitForResponse(r => new URL(r.url()).pathname === item && r.request().method() === 'PATCH')
+      await control.click()
+      const result = await response
+      expect(result.status()).toBe(200)
+      expect(result.request().postDataJSON()).toEqual(expected)
+    }
+    await verifyPatch(save, { description: '' })
+    await expect(area.getByText('—', { exact: true })).toBeVisible()
+    await area.getByRole('button', { name: '编辑端点' }).click()
+    await url.fill(target + '?v=2')
+    await verifyPatch(save, { target_url: target + '?v=2' })
+    await expect(area.getByText(target + '?v=2', { exact: true })).toBeVisible()
+    await toggle.click()
+    await expect(dialog).toContainText('停用后可以重新启用')
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
+    await owner.keyboard.press('Escape')
+    await expect(area.getByText('已启用', { exact: true })).toBeVisible()
+    await toggle.click()
+    await verifyPatch(dialog.getByRole('button', { name: '确认停用' }), { status: 'disabled' })
+    await expect(area.getByText('已停用', { exact: true })).toBeVisible()
+    await verifyPatch(toggle, { status: 'active' })
+    await expect(area.getByText('已启用', { exact: true })).toBeVisible()
+
+    await member.goto(webOrigin + first)
+    const readOnly = panel(member)
+    await expect(readOnly.getByRole('switch')).toHaveCount(0)
+    await expect(readOnly.getByRole('button', { name: '创建端点' })).toHaveCount(0)
+    const memberRead = member.waitForResponse(r => new URL(r.url()).pathname === item && r.request().method() === 'GET')
+    await readOnly.getByRole('button', { name: '订单回调', exact: true }).click()
+    expect((await memberRead).status()).toBe(200)
+    await expect(readOnly.getByText(target + '?v=2', { exact: true })).toBeVisible()
+    await expect(readOnly.getByRole('switch')).toHaveCount(0)
+    await expect(readOnly.getByRole('button', { name: /编辑端点|停用端点|启用端点/ })).toHaveCount(0)
+    expect((await request.patch(apiOrigin + item, { headers: b, data: { status: 'disabled' } })).status()).toBe(403)
+
+    for (let i = 1; i <= 21; i++) {
+      const seeded = await request.post(apiOrigin + '/v1' + second + '/endpoints', { headers: a, data: { name: '审计-' + i, target_url: target } })
+      expect(seeded.status()).toBe(201)
+    }
+    // 延迟同一组织的第一个项目的真实列表响应，在第二个项目就绪后再放行。
+    let started!: () => void
+    let release!: () => void
+    let finished!: () => void
+    const captured = new Promise<void>(resolve => { started = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const delivered = new Promise<void>(resolve => { finished = resolve })
+    await owner.route('**' + collection + '?*', async route => {
+      const response = await route.fetch()
+      started()
+      await gate
+      try { await route.fulfill({ response }) } finally { finished() }
+    }, { times: 1 })
+    await area.getByRole('button', { name: '返回端点列表' }).click()
+    await captured
+    try {
+      await owner.getByRole('link', { name: '返回项目列表' }).click()
+      await owner.getByRole('link', { name: '审计项目' }).click()
+      await expect(area.getByRole('listitem')).toHaveCount(20)
+    } finally { release() }
+    await delivered
+    await expect(area.getByRole('button', { name: '订单回调' })).toHaveCount(0)
+    await area.getByRole('button', { name: '下一页' }).click()
+    await expect(area.getByRole('listitem')).toHaveCount(1)
+    await area.getByRole('button', { name: '上一页' }).click()
+    await expect(area.getByRole('listitem')).toHaveCount(20)
+    await owner.setViewportSize({ width: 375, height: 812 })
+    expect(await owner.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(targetRequests).toBe(0)
+  } finally {
+    await Promise.all([owner.close(), member.close()])
   }
 })

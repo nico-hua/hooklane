@@ -42,6 +42,7 @@ services:
       - ./sql/schema/users.sql:/docker-entrypoint-initdb.d/010-users.sql:ro
       - ./sql/schema/organisations.sql:/docker-entrypoint-initdb.d/020-organisations.sql:ro
       - ./sql/schema/projects.sql:/docker-entrypoint-initdb.d/030-projects.sql:ro
+      - ./sql/schema/endpoints.sql:/docker-entrypoint-initdb.d/040-endpoints.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

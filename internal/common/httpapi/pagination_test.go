@@ -1,4 +1,4 @@
-package projects
+package httpapi
 
 import (
 	"errors"
@@ -19,9 +19,9 @@ func TestPageNumber(t *testing.T) {
 		{name: "显式为零", query: url.Values{"offset": {"0"}}, want: 0},
 		{name: "超过32位", query: url.Values{"offset": {"4294967296"}}, want: 4294967296},
 		{name: "64位上限", query: url.Values{"offset": {"9223372036854775807"}}, want: math.MaxInt64},
-		{name: "64位溢出", query: url.Values{"offset": {"9223372036854775808"}}, err: errProjectInput},
-		{name: "空值", query: url.Values{"offset": {""}}, err: errProjectInput},
-		{name: "重复值", query: url.Values{"offset": {"3", "3"}}, err: errProjectInput},
+		{name: "64位溢出", query: url.Values{"offset": {"9223372036854775808"}}, err: errInvalidPage},
+		{name: "空值", query: url.Values{"offset": {""}}, err: errInvalidPage},
+		{name: "重复值", query: url.Values{"offset": {"3", "3"}}, err: errInvalidPage},
 	} {
 		// 每个子用例独立校验参数值与返回的业务错误。
 		t.Run(tc.name, func(t *testing.T) {

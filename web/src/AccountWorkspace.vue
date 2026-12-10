@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import FormDialog from './FormDialog.vue'
 import Icon from './Icon.vue'
 import InviteInbox from './InviteInbox.vue'
 import MemberRoster from './MemberRoster.vue'
@@ -19,12 +20,13 @@ const route = ref(readProjectRoute())
 const selectedOrganisation = computed(() => organisations.value.find(org => org.id.toLowerCase() === route.value?.organisationID))
 const name = ref('')
 const email = ref('')
-const inviteExpanded = ref(false)
+const inviteOpen = ref(false)
+const inviteError = ref('')
 const pending = ref<'create' | 'invite' | null>(null)
 let active = true
 
 watch(ownedOrganisation, () => {
-  inviteExpanded.value = false
+  inviteOpen.value = false
   email.value = ''
 })
 onMounted(() => window.addEventListener('popstate', syncRoute))
@@ -34,6 +36,7 @@ onBeforeUnmount(() => {
 })
 
 function syncRoute() {
+  inviteOpen.value = false
   route.value = readProjectRoute()
   message.clear()
   void refresh()
@@ -48,23 +51,23 @@ function navigate(event: MouseEvent) {
   window.scrollTo(0, 0)
 }
 
-async function toggleInvite(org: Organisation) {
-  inviteExpanded.value = !inviteExpanded.value
-  if (inviteExpanded.value) {
-    await nextTick()
-    document.getElementById('email-' + org.id)?.focus()
-  }
+function openInvite() {
+  email.value = ''
+  inviteError.value = ''
+  inviteOpen.value = true
 }
 
 async function submitOrganisation(org?: Organisation) {
   if (pending.value || loading.value || error.value) return
   if (org ? ownedOrganisation.value !== org.id : ownedOrganisation.value || !name.value.trim()) return
   pending.value = org ? 'invite' : 'create'
+  inviteError.value = ''
   try {
     if (org) {
       await props.request(path + '/' + encodeURIComponent(org.id) + '/invites', { method: 'POST', body: { email: email.value.trim() } })
       if (!active) return
       email.value = ''
+      inviteOpen.value = false
       message.success('邀请已发送。')
     } else {
       await props.request(path, { method: 'POST', body: { name: name.value.trim() } })
@@ -75,7 +78,8 @@ async function submitOrganisation(org?: Organisation) {
     await refresh()
   } catch (cause) {
     if (!active || (cause instanceof APIError && cause.status === 401) || (cause instanceof DOMException && cause.name === 'AbortError')) return
-    message.error(errorMessage(cause))
+    if (org && inviteOpen.value) inviteError.value = errorMessage(cause)
+    else message.error(errorMessage(cause))
     if (needsRefresh(cause)) await refresh()
   } finally {
     pending.value = null
@@ -140,20 +144,23 @@ function logout() {
                 <div class="org-actions">
                   <a class="secondary project-entry" :href="projectHref(org.id)" @click="navigate">项目列表</a>
                   <button v-if="org.role_type === 'owner'" class="action invite-toggle" type="button"
-                    :aria-controls="'invite-' + org.id" :aria-expanded="inviteExpanded" :disabled="!!pending || loading" @click="toggleInvite(org)">
+                    aria-haspopup="dialog" :disabled="!!pending || loading" @click="openInvite">
                     <Icon name="user-plus" />邀请成员
                   </button>
                 </div>
               </div>
               <MemberRoster :key="org.role_type" :organisation="org" :request="request" :checking-access="loading" @access-changed="refresh" />
-              <form v-if="org.role_type === 'owner'" v-show="inviteExpanded" :id="'invite-' + org.id" class="invite-form" @submit.prevent="submitOrganisation(org)">
-                <label :for="'email-' + org.id">受邀人邮箱</label>
-                <div class="work-form-line">
+              <FormDialog v-if="inviteOpen && org.role_type === 'owner'" title="邀请成员" :busy="!!pending" :error="inviteError" @cancel="inviteOpen = false">
+                <form @submit.prevent="submitOrganisation(org)">
+                  <label :for="'email-' + org.id">受邀人邮箱</label>
                   <input :id="'email-' + org.id" v-model="email" type="email" required autocomplete="off"
                     placeholder="name@example.com" :disabled="!!pending || loading">
-                  <button class="action" :disabled="!!pending || loading"><Icon name="mail" />发送邀请</button>
-                </div>
-              </form>
+                  <div class="dialog-actions">
+                    <button class="secondary" type="button" :disabled="!!pending" @click="inviteOpen = false">取消</button>
+                    <button class="action" :disabled="!!pending || loading || !email.trim()"><Icon name="mail" />发送邀请</button>
+                  </div>
+                </form>
+              </FormDialog>
             </li>
           </ul>
           <section v-if="!ownedOrganisation && !loading && !error" class="work-panel create-card" aria-labelledby="create-title">

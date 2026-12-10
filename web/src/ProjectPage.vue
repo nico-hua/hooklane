@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import ProjectNameForm from './ProjectNameForm.vue'
+import FormDialog from './FormDialog.vue'
+import EndpointPanel from './EndpointPanel.vue'
 import { message } from './message'
 import { errorMessage, type Organisation } from './organisations'
 import { projectHref } from './projectRoutes'
@@ -32,6 +34,7 @@ const busy = ref(false)
 const newName = ref('')
 const editID = ref('')
 const editedName = ref('')
+const renameError = ref('')
 let revision = 0
 
 function isProject(data: Project | null): data is Project {
@@ -91,6 +94,7 @@ function turnPage(index: number) {
 }
 
 function edit(project: Project) {
+  renameError.value = ''
   editID.value = project.id
   editedName.value = project.name
 }
@@ -105,6 +109,7 @@ async function cancelEdit() {
 async function save(name: string, id?: string) {
   if (busy.value || loading.value || error.value || !canWrite.value) return
   busy.value = true
+  renameError.value = ''
   const url = id ? api + '/' + encodeURIComponent(id) : api
   try {
     await props.request(url, { method: id ? 'PATCH' : 'POST', body: { name }, signal: scope.signal })
@@ -116,11 +121,13 @@ async function save(name: string, id?: string) {
   } catch (cause) {
     if (scope.signal.aborted || (cause instanceof APIError && cause.status === 401)) return
     if (cause instanceof APIError && cause.status === 404) {
+      editID.value = ''
       projects.value = []
       detail.value = undefined
       error.value = problem(cause)
     } else {
-      message.error(problem(cause))
+      if (id && !(cause instanceof APIError && cause.status === 403)) renameError.value = problem(cause)
+      else message.error(problem(cause))
       if (cause instanceof APIError && cause.status === 403) {
         writeForbidden.value = true
         editID.value = ''
@@ -150,18 +157,21 @@ function dateTime(value: string) {
     <p class="message error" role="alert">{{ error }}</p>
     <button class="secondary" type="button" @click="load()">重新加载项目</button>
   </div>
-  <section v-else-if="detail" class="work-panel project-detail" aria-label="项目基本信息">
-    <h2>{{ detail.name }}</h2>
-    <dl>
-      <dt>项目 ID</dt><dd class="mono">{{ detail.id }}</dd>
-      <dt>项目名称</dt><dd>{{ detail.name }}</dd>
-      <dt>所属组织</dt><dd>{{ org.name }} <span class="detail mono">{{ detail.organisation_id }}</span></dd>
-      <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ dateTime(detail.created_at) }}</time></dd>
-      <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ dateTime(detail.updated_at) }}</time></dd>
-    </dl>
-    <ProjectNameForm v-if="editID && canWrite" v-model="editedName" rename :busy="busy" @save="save($event, detail.id)" @cancel="cancelEdit" />
-    <button v-else-if="canWrite" :id="'rename-' + detail.id" class="secondary" type="button" @click="edit(detail)">改名</button>
-  </section>
+  <template v-else-if="detail">
+    <section class="work-panel project-detail" aria-label="项目基本信息">
+      <h2>{{ detail.name }}</h2>
+      <dl>
+        <dt>项目 ID</dt><dd class="mono">{{ detail.id }}</dd>
+        <dt>项目名称</dt><dd>{{ detail.name }}</dd>
+        <dt>所属组织</dt><dd>{{ org.name }} <span class="detail mono">{{ detail.organisation_id }}</span></dd>
+        <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ dateTime(detail.created_at) }}</time></dd>
+        <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ dateTime(detail.updated_at) }}</time></dd>
+      </dl>
+      <button v-if="canWrite" :id="'rename-' + detail.id" class="secondary" type="button" aria-haspopup="dialog" @click="edit(detail)">改名</button>
+    </section>
+    <EndpointPanel :key="detail.id" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
+      :project-id="detail.id" :owner="canWrite" :request="request" />
+  </template>
   <template v-else>
     <section v-if="canWrite" class="work-panel project-create" aria-labelledby="new-project-title">
       <h2 id="new-project-title">创建项目</h2>
@@ -177,9 +187,8 @@ function dateTime(value: string) {
             <div class="project-row" :class="{ manageable: canWrite }">
               <a class="project-link" :href="projectHref(org.id, project.id)" @click="emit('navigate', $event)">{{ project.name }}</a>
               <time :datetime="project.updated_at">{{ dateTime(project.updated_at) }}</time>
-              <button v-if="canWrite" :id="'rename-' + project.id" class="quiet" type="button" :disabled="busy" @click="edit(project)">改名</button>
+              <button v-if="canWrite" :id="'rename-' + project.id" class="quiet" type="button" aria-haspopup="dialog" :disabled="busy" @click="edit(project)">改名</button>
             </div>
-            <ProjectNameForm v-if="canWrite && editID === project.id" v-model="editedName" rename :busy="busy" @save="save($event, project.id)" @cancel="cancelEdit" />
           </li>
         </ul>
       </template>
@@ -191,4 +200,7 @@ function dateTime(value: string) {
       </nav>
     </section>
   </template>
+  <FormDialog v-if="editID && canWrite" title="项目改名" :busy="busy" :error="renameError" @cancel="cancelEdit">
+    <ProjectNameForm v-model="editedName" rename :busy="busy" @save="save($event, editID)" @cancel="cancelEdit" />
+  </FormDialog>
 </template>

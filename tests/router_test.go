@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/api"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
@@ -30,5 +31,6 @@ func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
+		Endpoints:     endpoints.NewService(pool),
 	})
 }

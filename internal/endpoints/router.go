@@ -1,0 +1,122 @@
+package endpoints
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/common/httpapi"
+)
+
+type handler struct {
+	service *Service
+	logger  *slog.Logger
+}
+
+// RegisterRoutes 在 JWT 鉴权分组下注册端点的创建、分页列表、详情及局部更新。
+func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
+	h := handler{service: service, logger: logger}
+	group := protected.Group("/organisations/:id/projects/:projectID/endpoints", httpapi.WithTimeout)
+	group.POST("", h.save)
+	group.GET("", h.list)
+	group.GET("/:endpointID", h.get)
+	group.PATCH("/:endpointID", h.save)
+}
+
+var endpointErrors = []httpapi.ErrorMapping{
+	{Err: errInput, Status: http.StatusBadRequest, Code: "invalid_input"},
+	{Err: errNotFound, Status: http.StatusNotFound, Code: "not_found"},
+	{Err: errForbidden, Status: http.StatusForbidden, Code: "forbidden"},
+	{Err: errNameTaken, Status: http.StatusConflict, Code: "endpoint_name_taken"},
+}
+
+// fail 将业务错误映射到公开响应，内部错误只记录路由。
+func (h handler) fail(c *gin.Context, err error) {
+	httpapi.WriteError(c, h.logger, "端点请求处理失败", err, endpointErrors)
+}
+
+// requestScope 从已验证的用户身份及路径构造资源范围，无效 UUID 由当前处理函数直接返回输入错误。
+func (h handler) requestScope(c *gin.Context) (scope, bool) {
+	var sc scope
+	var ok bool
+	if sc.orgID, ok = httpapi.ParseUUID(c.Param("id")); !ok {
+		h.fail(c, errInput)
+		return scope{}, false
+	}
+	if sc.projectID, ok = httpapi.ParseUUID(c.Param("projectID")); !ok {
+		h.fail(c, errInput)
+		return scope{}, false
+	}
+	if raw := c.Param("endpointID"); raw != "" {
+		if sc.endpointID, ok = httpapi.ParseUUID(raw); !ok {
+			h.fail(c, errInput)
+			return scope{}, false
+		}
+	}
+	sc.userID = auth.UserID(c)
+	return sc, true
+}
+
+// save 按请求方法校验可写字段，将创建或局部更新交给服务。
+func (h handler) save(c *gin.Context) {
+	sc, ok := h.requestScope(c)
+	if !ok {
+		return
+	}
+	var input map[string]*string
+	// 32 KiB 足以容纳最大合法字段组合，包括以 UTF-16 代理对转义的 Unicode 文本。
+	if !httpapi.ReadLimitedInput(c, &input, 32<<10) {
+		h.fail(c, errInput)
+		return
+	}
+	create := c.Request.Method == http.MethodPost
+	changes, err := parseFields(input, create)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	item, err := h.service.save(c.Request.Context(), sc, changes)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	status := http.StatusOK
+	if create {
+		status = http.StatusCreated
+	}
+	c.JSON(status, item)
+}
+
+// list 解析分页并返回当前用户在指定项目中可见的端点数组。
+func (h handler) list(c *gin.Context) {
+	sc, ok := h.requestScope(c)
+	if !ok {
+		return
+	}
+	limit, offset, err := httpapi.ParsePage(c.Request.URL.RawQuery)
+	if err != nil {
+		h.fail(c, errInput)
+		return
+	}
+	items, err := h.service.list(c.Request.Context(), sc, limit, offset)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, items)
+}
+
+// get 读取路径内指定的端点，归属不匹配与不存在的资源统一返回 404。
+func (h handler) get(c *gin.Context) {
+	sc, ok := h.requestScope(c)
+	if !ok {
+		return
+	}
+	item, err := h.service.get(c.Request.Context(), sc)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}

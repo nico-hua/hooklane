@@ -4,6 +4,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 组织内的用户可以查看成员名单和项目。点击组织卡片上的项目入口即可查看列表和详情。创建者还可以移除普通成员、创建项目和修改项目名称。
 
+项目详情页的“端点”区域列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。
+
 后端使用 Go、Gin、pgx 和 sqlc，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 一起启动 Web、API、PostgreSQL 和 Redis。
 
 ## 快速开始
@@ -27,7 +29,7 @@ if (!(Test-Path .env)) {
 }
 ```
 
-已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)补齐组织、邀请和项目表。
+已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)应用新增的建表脚本。
 
 **2. 启动并验证。**
 
@@ -62,8 +64,9 @@ docker compose ps
 | `internal/users/`、`internal/organisations/` | 用户记录、邮箱规范化、组织创建和组织列表 |
 | `internal/organisation_members/`、`internal/organisation_invites/` | 成员关系、站内邀请与通知 |
 | `internal/projects/` | 组织下的项目列表、详情、创建与改名 |
+| `internal/endpoints/` | 项目端点的创建、查看、编辑与启停 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
-| `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和五个模块的 sqlc 配置 |
+| `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |
 

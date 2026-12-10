@@ -17,6 +17,7 @@ import (
 	"github.com/nico-hua/hooklane/api"
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
@@ -58,6 +59,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
+		Endpoints:     endpoints.NewService(pool),
 	})
 	server := &http.Server{
 		Addr:              cfg.httpAddr,
