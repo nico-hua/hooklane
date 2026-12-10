@@ -1,0 +1,159 @@
+.account-shell {
+  min-height: 100svh;
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.account-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.account-bar, .account-main { width: min(calc(100% - 64px), 1176px); margin-inline: auto; }
+.account-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: var(--nav-height); }
+.account-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--navy); font-size: 1.46rem; line-height: 1; font-weight: 750; letter-spacing: -.05em; }
+.account-main { padding-block: clamp(30px, 4.2vw, 58px) 64px; }
+.account-main h1 { margin: 0 0 22px; color: var(--navy); font-size: clamp(1.7rem, 3vw, 2.25rem); line-height: 1.25; letter-spacing: -.045em; }
+.account-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(266px, 27%); gap: clamp(16px, 2.1vw, 28px); align-items: start; }
+.organisation-section { display: grid; gap: 18px; min-width: 0; }
+.organisation-list, .member-list { list-style: none; padding: 0; margin: 0; }
+.organisation-list { display: grid; gap: 18px; min-width: 0; }
+.work-panel {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 3px 10px #23476a08, 0 1px 2px #23476a04;
+}
+.organisation-card, .create-card, .profile-card, .work-empty, .work-error { padding: clamp(18px, 2.2vw, 28px); }
+.work-error .message { margin: 0 0 12px; }
+.account-main h2, .account-main h3 { color: var(--navy); line-height: 1.4; overflow-wrap: anywhere; margin: 0; }
+.account-main h2 { font-size: 1.22rem; letter-spacing: -.025em; }
+.account-main h3 { font-size: 1rem; }
+.organisation-heading, .create-heading { display: flex; align-items: center; gap: 14px; }
+.org-icon, .profile-avatar, .dialog-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  color: var(--blue);
+  background: #ecf3ff;
+}
+.org-icon svg { width: 25px; height: 25px; }
+.org-identity { flex: 1; min-width: 0; }
+.org-role, .create-heading .detail { margin: 4px 0 0; font-size: .82rem; color: var(--muted); }
+.org-role span { margin-inline: .12em; }
+.org-role strong { font-weight: 600; color: var(--text); }
+.account-main button svg { width: 16px; height: 16px; flex: none; }
+.account-main .invite-toggle { flex: none; }
+.invite-form, .create-card form { padding-top: 20px; margin-top: 20px; border-top: 1px solid var(--line); }
+.work-form-line { display: flex; align-items: center; gap: 10px; }
+.account-main label { display: block; font-size: .84rem; font-weight: 600; margin: 0 0 8px; }
+.work-form-line input { flex: 1; width: 0; min-width: 0; }
+.work-form-line .action { flex: none; }
+
+.member-roster { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 18px; }
+.roster-heading, .roster-title { display: flex; align-items: center; gap: 8px; }
+.roster-heading { justify-content: space-between; margin-bottom: 10px; }
+.roster-title > svg { width: 18px; height: 18px; color: var(--muted); }
+.roster-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 21px;
+  padding-inline: 5px;
+  border-radius: 6px;
+  background: #f0f4f9;
+  color: #52667f;
+  font-size: .76rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.roster-refresh, .remove-member, .work-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 550;
+}
+.roster-refresh { min-height: 36px; padding: 0 8px; }
+.roster-refresh:hover:enabled, .work-icon-button:hover { background: #eef4fc; color: var(--blue); }
+.roster-state { margin: 12px 0 0; }
+.roster-table { --roster-columns: minmax(0, 1fr) 76px; }
+.roster-table.can-manage { --roster-columns: minmax(0, 1fr) 76px 56px; }
+.roster-columns, .member-list li { display: grid; grid-template-columns: var(--roster-columns); align-items: center; gap: 12px; padding-inline: 12px; }
+.roster-columns { min-height: 34px; color: var(--muted); background: #f3f6fa; border-radius: 6px; font-size: .75rem; font-weight: 600; }
+.roster-columns > :nth-child(3) { text-align: right; }
+.member-list li { min-height: 48px; padding-block: 5px; font-size: .88rem; }
+.member-list li + li { border-top: 1px solid var(--line); }
+.member-email { min-width: 0; overflow-wrap: anywhere; }
+.member-role { width: max-content; padding: 3px 9px; border-radius: 6px; color: #50627c; background: #eef2f7; font-size: .76rem; font-weight: 550; }
+.owner-role { background: #eaf2ff; color: #2159a8; }
+.remove-member { justify-self: end; color: var(--danger); min-height: 36px; padding: 0 6px; margin-right: -6px; }
+.remove-member:hover:enabled { background: #fff0ef; }
+
+.profile-card h2 { font-size: 1.04rem; }
+.profile-identity { display: flex; align-items: center; gap: 12px; margin: 19px 0 21px; }
+.profile-identity > div { min-width: 0; }
+.profile-avatar { width: 43px; height: 43px; border-radius: 50%; font-size: 1.08rem; font-weight: 700; background: #e3edff; color: #315d9b; }
+.profile-label, .profile-details dt { color: var(--muted); font-size: .77rem; font-weight: 550; }
+.profile-identity p { margin: 3px 0 0; overflow-wrap: anywhere; color: var(--text); font-size: .9rem; font-weight: 600; }
+.profile-details { margin: 0; padding: 16px 0 20px; border-block: 1px solid var(--line); }
+.profile-details dt { display: flex; gap: 6px; align-items: center; margin: 0; }
+.profile-details dt svg { width: 14px; height: 14px; }
+.profile-details dt:not(:first-child) { margin-top: 17px; }
+.profile-details dd { margin: 6px 0 0; padding: 0; border: 0; font-size: .84rem; }
+.profile-details .mono { display: flex; align-items: start; gap: 8px; color: var(--text); font-family: "IBM Plex Mono", Consolas, monospace; line-height: 1.55; }
+.profile-details .mono span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.work-icon-button { width: 30px; height: 30px; margin-top: -4px; flex: none; }
+.account-main .logout { width: 100%; margin-top: 18px; }
+
+.remove-dialog {
+  width: min(404px, calc(100% - 32px));
+  max-height: calc(100svh - 36px);
+  overflow-y: auto;
+  margin: auto;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 22px 76px #172d4b40;
+}
+.remove-dialog::backdrop { background: #13264070; }
+.dialog-icon { width: 40px; height: 40px; background: #fff0ef; color: var(--danger); margin-bottom: 16px; }
+.dialog-icon svg { width: 20px; height: 20px; }
+.remove-dialog p { margin: 9px 0 24px; color: var(--muted); font-size: .92rem; line-height: 1.65; overflow-wrap: anywhere; }
+.remove-dialog strong { color: var(--text); font-weight: 600; }
+.dialog-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.confirm-remove { background: var(--danger); color: white; border: 1px solid transparent; border-radius: 8px; font-weight: 600; padding: 9px 16px; }
+.confirm-remove:hover { filter: brightness(.92); }
+
+@media (max-width: 800px) {
+  .account-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .account-bar, .account-main { width: calc(100% - 32px); }
+  .account-main { padding-top: 26px; }
+  .account-main h1 { margin-bottom: 16px; }
+  .account-layout { gap: 16px; }
+  .work-panel { border-radius: 12px; }
+  .organisation-heading { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; }
+  .org-icon { width: 40px; height: 40px; border-radius: 10px; }
+  .organisation-heading .invite-toggle { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+  .member-roster { margin-top: 16px; padding-top: 12px; }
+  .roster-columns, .member-list li { gap: 7px; padding-inline: 6px; }
+  .roster-table { --roster-columns: minmax(0, 1fr) 50px; }
+  .roster-table.can-manage { --roster-columns: minmax(0, 1fr) 50px 48px; }
+  .member-role { padding-inline: 6px; }
+  .work-form-line { flex-wrap: wrap; }
+  .work-form-line input { flex: 1 1 180px; }
+  .remove-dialog { padding: 21px; }
+}

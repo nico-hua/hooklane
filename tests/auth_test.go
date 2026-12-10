@@ -63,7 +63,7 @@ func checkToken(t *testing.T, raw, id string, key []byte) {
 	if err != nil || !token.Valid || claims.Subject != id || claims.IssuedAt == nil || claims.ExpiresAt == nil {
 		t.Fatal("令牌签名、用户身份或时间声明不正确")
 	}
-	if claims.ExpiresAt.Sub(claims.IssuedAt.Time) != 15*time.Minute || time.Since(claims.IssuedAt.Time) > time.Minute {
+	if claims.ExpiresAt.Sub(claims.IssuedAt.Time) != 24*time.Hour || time.Since(claims.IssuedAt.Time) > time.Minute {
 		t.Fatal("令牌签发时间或有效期异常")
 	}
 	parts := strings.Split(raw, ".")
@@ -76,7 +76,7 @@ func checkToken(t *testing.T, raw, id string, key []byte) {
 	if _, err := jwt.Parse(strings.Join(parts, "."), keyFunc, opts...); !errors.Is(err, jwt.ErrTokenSignatureInvalid) {
 		t.Fatal("篡改签名后应校验失败")
 	}
-	// 将验证时间推进到过期边界，避免真实等待十五分钟。
+	// 将验证时间推进到过期边界，避免真实等待一天。
 	atExpiry := func() time.Time { return claims.ExpiresAt.Time }
 	if _, err := jwt.Parse(raw, keyFunc, append(opts, jwt.WithTimeFunc(atExpiry))...); !errors.Is(err, jwt.ErrTokenExpired) {
 		t.Fatal("已过期令牌应被拒绝")
@@ -163,7 +163,7 @@ func TestAuthFlow(t *testing.T) {
 	}
 	ok := post(router, "login", " ALICE@example.com ", password)
 	var login auth.AccessToken
-	if ok.Code != 200 || json.Unmarshal(ok.Body.Bytes(), &login) != nil || login.Type != "Bearer" || login.ExpiresIn != 900 {
+	if ok.Code != 200 || json.Unmarshal(ok.Body.Bytes(), &login) != nil || login.Type != "Bearer" || login.ExpiresIn != 86_400 {
 		t.Fatal("登录令牌响应不正确")
 	}
 	checkToken(t, login.Token, id, key)

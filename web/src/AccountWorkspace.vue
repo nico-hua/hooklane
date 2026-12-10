@@ -1,44 +1,76 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import Icon from './Icon.vue'
 import InviteInbox from './InviteInbox.vue'
+import MemberRoster from './MemberRoster.vue'
+import { message } from './message'
 import { errorMessage, needsRefresh, useAccountList, type Organisation } from './organisations'
-import type { SessionRequest, User } from './session'
+import { APIError, type SessionRequest, type User } from './session'
+import './workspace.css'
 
 const props = defineProps<{ user: User; request: SessionRequest }>()
-defineEmits<{ logout: [] }>()
+const emit = defineEmits<{ logout: [] }>()
 const path = '/v1/organisations'
 const { items: organisations, loading, error, refresh } = useAccountList<Organisation>(props.request, path)
-const ownsOrganisation = computed(() => organisations.value.some(org => org.role_type === 'owner'))
+const ownedOrganisation = computed(() => organisations.value.find(org => org.role_type === 'owner')?.id)
 const name = ref('')
 const email = ref('')
+const inviteExpanded = ref(false)
 const pending = ref<'create' | 'invite' | null>(null)
-const feedback = ref('')
-const failed = ref(false)
+let active = true
+
+watch(ownedOrganisation, () => {
+  inviteExpanded.value = false
+  email.value = ''
+})
+onBeforeUnmount(() => { active = false })
+
+async function toggleInvite(org: Organisation) {
+  inviteExpanded.value = !inviteExpanded.value
+  if (inviteExpanded.value) {
+    await nextTick()
+    document.getElementById('email-' + org.id)?.focus()
+  }
+}
 
 async function submitOrganisation(org?: Organisation) {
   if (pending.value || loading.value || error.value) return
-  if (org ? org.role_type !== 'owner' : ownsOrganisation.value) return
+  if (org ? ownedOrganisation.value !== org.id : ownedOrganisation.value || !name.value.trim()) return
   pending.value = org ? 'invite' : 'create'
-  feedback.value = ''
-  failed.value = false
   try {
     if (org) {
-      await props.request(path + '/' + encodeURIComponent(org.id) + '/invites', { body: { email: email.value.trim() } })
+      await props.request(path + '/' + encodeURIComponent(org.id) + '/invites', { method: 'POST', body: { email: email.value.trim() } })
+      if (!active) return
       email.value = ''
-      feedback.value = '邀请已发送。'
+      message.success('邀请已发送。')
     } else {
-      await props.request(path, { body: { name: name.value.trim() } })
+      await props.request(path, { method: 'POST', body: { name: name.value.trim() } })
+      if (!active) return
       name.value = ''
-      feedback.value = '组织已创建。'
+      message.success('组织已创建。')
     }
     await refresh()
   } catch (cause) {
-    failed.value = true
-    feedback.value = errorMessage(cause)
+    if (!active || (cause instanceof APIError && cause.status === 401) || (cause instanceof DOMException && cause.name === 'AbortError')) return
+    message.error(errorMessage(cause))
     if (needsRefresh(cause)) await refresh()
   } finally {
     pending.value = null
   }
+}
+
+async function copyID() {
+  try {
+    await navigator.clipboard.writeText(props.user.id)
+    if (active) message.success('用户 ID 已复制。')
+  } catch {
+    if (active) message.error('无法访问剪贴板，请选中用户 ID 后复制。')
+  }
+}
+
+function logout() {
+  active = false
+  emit('logout')
 }
 </script>
 
@@ -50,47 +82,68 @@ async function submitOrganisation(org?: Organisation) {
         <InviteInbox :request="request" @organisations-changed="refresh" />
       </div>
     </header>
-    <main class="account-layout">
-      <section class="organisation-section" aria-labelledby="org-title">
-        <h1 id="org-title">我的组织</h1>
-        <p v-if="feedback" :class="['message', { error: failed }]" :role="failed ? 'alert' : 'status'">{{ feedback }}</p>
-        <p v-if="error" class="message error" role="alert">{{ error }}
-          <button class="quiet" type="button" @click="refresh">重新加载组织</button>
-        </p>
-        <p v-else-if="loading" class="detail" role="status">正在加载组织…</p>
-        <ul v-if="organisations.length" class="organisation-list">
-          <li v-for="org in organisations" :key="org.id" class="organisation-card">
-            <div class="organisation-heading"><h2>{{ org.name }}</h2>
-              <span class="role-tag">{{ org.role_type === 'owner' ? '创建者' : '成员' }}</span>
+    <main class="account-main">
+      <h1 id="org-title">我的组织</h1>
+      <div class="account-layout">
+        <section class="organisation-section" aria-labelledby="org-title">
+          <div v-if="error" class="work-panel work-error">
+            <p class="message error" role="alert">{{ error }}</p>
+            <button class="secondary" type="button" @click="refresh"><Icon name="refresh" />重新加载组织</button>
+          </div>
+          <p v-else-if="loading && !organisations.length" class="work-panel work-empty detail" role="status">正在加载组织…</p>
+          <ul v-if="!error && organisations.length" class="organisation-list">
+            <li v-for="org in organisations" :key="org.id" class="work-panel organisation-card">
+              <div class="organisation-heading">
+                <span class="org-icon"><Icon name="building" /></span>
+                <div class="org-identity">
+                  <h2>{{ org.name }}</h2>
+                  <p class="org-role">我的角色 <span aria-hidden="true">·</span> <strong>{{ org.role_type === 'owner' ? '创建者' : '成员' }}</strong></p>
+                </div>
+                <button v-if="org.role_type === 'owner'" class="action invite-toggle" type="button"
+                  :aria-controls="'invite-' + org.id" :aria-expanded="inviteExpanded" :disabled="!!pending || loading" @click="toggleInvite(org)">
+                  <Icon name="user-plus" />邀请成员
+                </button>
+              </div>
+              <MemberRoster :key="org.role_type" :organisation="org" :request="request" :checking-access="loading" @access-changed="refresh" />
+              <form v-if="org.role_type === 'owner'" v-show="inviteExpanded" :id="'invite-' + org.id" class="invite-form" @submit.prevent="submitOrganisation(org)">
+                <label :for="'email-' + org.id">受邀人邮箱</label>
+                <div class="work-form-line">
+                  <input :id="'email-' + org.id" v-model="email" type="email" required autocomplete="off"
+                    placeholder="name@example.com" :disabled="!!pending || loading">
+                  <button class="action" :disabled="!!pending || loading"><Icon name="mail" />发送邀请</button>
+                </div>
+              </form>
+            </li>
+          </ul>
+          <section v-if="!ownedOrganisation && !loading && !error" class="work-panel create-card" aria-labelledby="create-title">
+            <div class="create-heading">
+              <span class="org-icon"><Icon name="building" /></span>
+              <div><h2 id="create-title">创建组织</h2><p v-if="!organisations.length" class="detail">你还没有加入组织。</p></div>
             </div>
-            <form v-if="org.role_type === 'owner'" @submit.prevent="submitOrganisation(org)">
-              <label :for="'email-' + org.id">受邀人邮箱</label>
-              <div class="form-line">
-                <input :id="'email-' + org.id" v-model="email" type="email" required autocomplete="off"
-                  placeholder="name@example.com" :disabled="!!pending || loading || !!error">
-                <button class="action" :disabled="!!pending || loading || !!error">发送邀请</button>
+            <form @submit.prevent="submitOrganisation()">
+              <label for="organisation-name">组织名称</label>
+              <div class="work-form-line">
+                <input id="organisation-name" v-model="name" required autocomplete="off" :disabled="!!pending">
+                <button class="action" :disabled="!!pending || !name.trim()"><Icon name="plus" />创建组织</button>
               </div>
             </form>
-          </li>
-        </ul>
-        <p v-else-if="!loading && !error" class="detail">你还没有加入组织。</p>
-        <form v-if="!ownsOrganisation && !loading && !error" class="create-card" @submit.prevent="submitOrganisation()">
-          <label for="organisation-name">组织名称</label>
-          <div class="form-line">
-            <input id="organisation-name" v-model="name" required autocomplete="off" :disabled="!!pending">
-            <button class="action" :disabled="!!pending || !name.trim()">创建组织</button>
+          </section>
+        </section>
+        <section class="work-panel profile-card" aria-labelledby="profile-title">
+          <h2 id="profile-title">账户信息</h2>
+          <div class="profile-identity">
+            <span class="profile-avatar" aria-hidden="true">{{ user.email.charAt(0).toUpperCase() }}</span>
+            <div><span class="profile-label">邮箱</span><p>{{ user.email }}</p></div>
           </div>
-        </form>
-      </section>
-      <section class="profile-card" aria-labelledby="profile-title">
-        <h2 id="profile-title">账户信息</h2>
-        <dl>
-          <dt>邮箱</dt><dd>{{ user.email }}</dd>
-          <dt>用户 ID</dt><dd class="mono">{{ user.id }}</dd>
-          <dt>注册时间</dt><dd><time :datetime="user.created_at">{{ new Date(user.created_at).toLocaleString('zh-CN') }}</time></dd>
-        </dl>
-        <button class="quiet logout" type="button" @click="$emit('logout')">退出登录</button>
-      </section>
+          <dl class="profile-details">
+            <dt><Icon name="key" />用户 ID</dt>
+            <dd class="mono"><span>{{ user.id }}</span><button class="work-icon-button" type="button" aria-label="复制用户 ID" title="复制用户 ID" @click="copyID"><Icon name="copy" /></button></dd>
+            <dt><Icon name="calendar" />注册时间</dt>
+            <dd><time :datetime="user.created_at">{{ new Date(user.created_at).toLocaleString('zh-CN') }}</time></dd>
+          </dl>
+          <button class="secondary logout" type="button" @click="logout"><Icon name="log-out" />退出登录</button>
+        </section>
+      </div>
     </main>
   </div>
 </template>

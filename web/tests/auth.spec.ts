@@ -27,7 +27,7 @@ function compose(...args: string[]) {
 // 仅用此临时项目的随机密钥构造时间边界和已不存在账号的验收数据。
 function fixtureToken(subject: string, expires: number) {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({ sub: subject, iat: expires - 900, exp: expires })
+  const data = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({ sub: subject, iat: expires - 86_400, exp: expires })
   return data + '.' + createHmac('sha256', key).update(data).digest('base64url')
 }
 
@@ -122,7 +122,13 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
   expect(logins).toBe(before + 1)
   expect(checks).toBe(1)
   await expect(page.getByText(email.toLowerCase(), { exact: true })).toBeVisible()
-  const id = await page.locator('dd.mono').innerText()
+  const id = await page.locator('.profile-card dd.mono > span').innerText()
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: webOrigin })
+  await page.getByRole('button', { name: '复制用户 ID' }).click()
+  await expect(page.getByRole('status').filter({ hasText: '用户 ID 已复制。' })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(id)
+  await page.getByRole('button', { name: '关闭提示' }).click()
+  await expect(page.getByText('用户 ID 已复制。', { exact: true })).toBeHidden()
   expect(await hasToken()).toBe(true)
   expect(jwtText.test(await page.locator('body').innerText())).toBe(false)
   expect(await page.evaluate(() => Object.keys(localStorage).sort())).toEqual([tokenKey, 'unrelated'])
@@ -167,7 +173,7 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
 
   const now = Math.floor(Date.now() / 1000)
   const absent = await fetch(apiOrigin + '/v1/auth/me', {
-    headers: { Authorization: 'Bearer ' + fixtureToken(randomUUID(), now + 900) },
+    headers: { Authorization: 'Bearer ' + fixtureToken(randomUUID(), now + 86_400) },
   })
   expect(absent.status).toBe(401)
   await page.evaluate(([k, value]) => localStorage.setItem(k, value), [tokenKey, fixtureToken(id, now - 60)])
@@ -194,15 +200,19 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
   expect(leaked || jwtText.test(compose('logs', '--no-color', 'api'))).toBe(false)
 })
 
-test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ browser }) => {
+test('创建组织、处理邀请、查看名单和移除成员', async ({ browser }, info) => {
   const a = await browser.newContext()
   const b = await browser.newContext()
   const alice = await a.newPage()
   const bob = await b.newPage()
   const emailA = 'owner-a@example.com'
-  const emailB = 'member-b@example.com'
+  const emailB = 'member-b-with-a-long-email-address-for-the-mobile-layout@example.com'
   const orgA = '春雨工作室'
   const orgB = '星图小组'
+
+  function card(page: Page, name: string) {
+    return page.locator('.organisation-card').filter({ has: page.getByRole('heading', { name, exact: true }) })
+  }
 
   async function signUp(page: Page, email: string) {
     const password = randomBytes(18).toString('hex')
@@ -222,11 +232,12 @@ test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ br
     await field.fill(name)
     await field.press('Enter')
     await expect(page.getByText(name, { exact: true })).toBeVisible()
-    await expect(page.getByText('创建者', { exact: true })).toBeVisible()
+    await expect(card(page, name).locator('.organisation-heading').getByText('创建者', { exact: true })).toBeVisible()
   }
 
   async function invite(page: Page, email: string) {
     const field = page.getByLabel('受邀人邮箱', { exact: true })
+    if (!await field.isVisible()) await page.getByRole('button', { name: '邀请成员', exact: true }).click()
     await field.fill(email)
     const sent = page.waitForResponse(res => res.url().endsWith('/invites') && res.request().method() === 'POST')
     await page.getByRole('button', { name: '发送邀请', exact: true }).click()
@@ -239,7 +250,8 @@ test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ br
     await expect(bell).toHaveAccessibleName(/1 条待处理邀请/)
     const panelTitle = page.getByRole('heading', { name: '组织邀请', exact: true })
     await expect(panelTitle).toBeVisible()
-    const item = page.getByRole('listitem').filter({ hasText: inviter }).filter({ hasText: organisation })
+    const inbox = page.getByRole('region', { name: '组织邀请' })
+    const item = inbox.getByRole('listitem').filter({ hasText: inviter }).filter({ hasText: organisation })
     await expect(item.locator('time').first()).toBeVisible()
     const done = page.waitForResponse(res => res.url().endsWith(accept ? '/accept' : '/decline'))
     await item.getByRole('button', { name: accept ? '接受' : '拒绝', exact: true }).click()
@@ -251,8 +263,13 @@ test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ br
 
   try {
     await Promise.all([signUp(alice, emailA), signUp(bob, emailB)])
+    const initialBell = alice.getByRole('button', { name: '通知（0 条待处理邀请）' })
+    await expect(initialBell).toBeVisible()
+    await expect(initialBell).toHaveText('通知')
     await create(alice, orgA)
     const recipient = alice.getByLabel('受邀人邮箱')
+    await expect(recipient).toBeHidden()
+    await alice.getByRole('button', { name: '邀请成员', exact: true }).click()
     const send = alice.getByRole('button', { name: '发送邀请' })
     await recipient.fill('unregistered@example.com')
     await send.click()
@@ -263,7 +280,7 @@ test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ br
     await expect(alice.getByRole('alert')).toHaveText('该用户已有待处理的邀请。')
     await respond(bob, orgA, emailA, true)
     await expect(bob.getByText(orgA, { exact: true })).toBeVisible()
-    await expect(bob.getByText('成员', { exact: true })).toBeVisible()
+    await expect(card(bob, orgA).locator('.organisation-heading').getByText('成员', { exact: true })).toBeVisible()
     await expect(bob.getByRole('button', { name: '发送邀请', exact: true })).toHaveCount(0)
     await send.click()
     await expect(alice.getByRole('alert')).toHaveText('该用户已经是组织成员。')
@@ -285,6 +302,43 @@ test('创建组织、接受邀请后再创建组织、拒绝邀请', async ({ br
     const rows = compose('exec', '-T', 'postgres', 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'verify',
       '-d', 'verify', '-c', "SELECT i.status, EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id=i.organisation_id AND m.user_id=i.invitee_id) FROM organisation_invites i JOIN users u ON u.id=i.invitee_id WHERE u.email='owner-a@example.com'")
     expect(rows).toBe('declined|f')
+
+    const ownerList = card(alice, orgA).getByRole('list', { name: '组织成员' })
+    const memberList = card(bob, orgA).getByRole('list', { name: '组织成员' })
+    for (const list of [ownerList, memberList]) {
+      const members = list.getByRole('listitem')
+      await expect(members).toHaveCount(2)
+      await expect(members.nth(0)).toContainText(emailA)
+      await expect(members.nth(0)).toContainText('创建者')
+      await expect(members.nth(1)).toContainText(emailB)
+      await expect(members.nth(1)).toContainText('成员')
+    }
+    await expect(memberList.getByRole('button', { name: '移除', exact: true })).toHaveCount(0)
+    const remove = ownerList.getByRole('button', { name: '移除', exact: true })
+    await expect(remove).toHaveCount(1)
+    await alice.screenshot({ path: info.outputPath('organisations-desktop.png'), fullPage: true })
+    await alice.setViewportSize({ width: 375, height: 812 })
+    await expect(ownerList).toBeVisible()
+    expect(await alice.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await alice.screenshot({ path: info.outputPath('organisations-mobile.png'), fullPage: true })
+    const dialog = alice.getByRole('dialog', { name: '移除成员' })
+    await remove.click()
+    await expect(dialog).toContainText(emailB)
+    await expect(dialog).toContainText(orgA)
+    await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused()
+    await alice.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(remove).toBeFocused()
+    await expect(ownerList.getByRole('listitem')).toHaveCount(2)
+    await remove.click()
+    const removed = alice.waitForResponse(res => res.request().method() === 'DELETE' && res.url().includes('/members/'))
+    await dialog.getByRole('button', { name: '确认移除', exact: true }).click()
+    expect((await removed).status()).toBe(204)
+    await expect(ownerList.getByRole('listitem')).toHaveCount(1)
+    await expect(ownerList).not.toContainText(emailB)
+    await bob.reload()
+    await expect(card(bob, orgB)).toBeVisible()
+    await expect(card(bob, orgA)).toHaveCount(0)
   } finally {
     await Promise.all([a.close(), b.close()])
   }

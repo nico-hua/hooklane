@@ -112,6 +112,46 @@ func (q *Queries) IsOrganisationMember(ctx context.Context, arg IsOrganisationMe
 	return exists, err
 }
 
+const listOrganisationMembers = `-- name: ListOrganisationMembers :many
+SELECT m.user_id, u.email, m.role_type
+FROM organisation_members AS viewer
+JOIN organisation_members AS m ON m.organisation_id = viewer.organisation_id
+JOIN users AS u ON u.id = m.user_id
+WHERE viewer.organisation_id = $1 AND viewer.user_id = $2
+ORDER BY (m.role_type = 'owner') DESC, u.email, m.user_id
+`
+
+type ListOrganisationMembersParams struct {
+	OrganisationID pgtype.UUID
+	ViewerID       pgtype.UUID
+}
+
+type ListOrganisationMembersRow struct {
+	UserID   pgtype.UUID
+	Email    string
+	RoleType string
+}
+
+func (q *Queries) ListOrganisationMembers(ctx context.Context, arg ListOrganisationMembersParams) ([]ListOrganisationMembersRow, error) {
+	rows, err := q.db.Query(ctx, listOrganisationMembers, arg.OrganisationID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrganisationMembersRow
+	for rows.Next() {
+		var i ListOrganisationMembersRow
+		if err := rows.Scan(&i.UserID, &i.Email, &i.RoleType); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrganisations = `-- name: ListOrganisations :many
 SELECT o.id, o.name, m.role_type
 FROM organisation_members AS m
@@ -248,6 +288,28 @@ func (q *Queries) LockVisibleOrganisation(ctx context.Context, arg LockVisibleOr
 	var owner_id pgtype.UUID
 	err := row.Scan(&owner_id)
 	return owner_id, err
+}
+
+const removeOrganisationMember = `-- name: RemoveOrganisationMember :execrows
+DELETE FROM organisation_members AS m
+USING organisations AS o
+WHERE o.id = $1 AND o.owner_id = $2
+  AND m.organisation_id = o.id AND m.user_id = $3
+  AND m.role_type = 'member' AND m.user_id <> o.owner_id
+`
+
+type RemoveOrganisationMemberParams struct {
+	OrganisationID pgtype.UUID
+	OwnerID        pgtype.UUID
+	TargetID       pgtype.UUID
+}
+
+func (q *Queries) RemoveOrganisationMember(ctx context.Context, arg RemoveOrganisationMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeOrganisationMember, arg.OrganisationID, arg.OwnerID, arg.TargetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resolveReceivedInvite = `-- name: ResolveReceivedInvite :one

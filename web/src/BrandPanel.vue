@@ -7,14 +7,14 @@ onMounted(() => {
   if (!ctx) return
   ctx.scale(2, 2)
   ctx.lineCap = 'round'
-  // Parallel paths fold into a hook; the lighting follows the bend.
+  // 并行线沿同一弧面折回，组成与标志呼应的钩形。
   for (let i = 0; i < 43; i++) {
     const offset = i * 2.9
     const gradient = ctx.createLinearGradient(80, 50, 510, 460)
-    gradient.addColorStop(0, '#5798ad')
-    gradient.addColorStop(0.42, '#a9e9d5')
-    gradient.addColorStop(0.64, '#d3f89a')
-    gradient.addColorStop(1, '#468e8f')
+    gradient.addColorStop(0, '#4978e8')
+    gradient.addColorStop(0.42, '#92c7ff')
+    gradient.addColorStop(0.64, '#e2f4ff')
+    gradient.addColorStop(1, '#639aff')
     ctx.strokeStyle = gradient
     ctx.lineWidth = 1.45
     ctx.beginPath()

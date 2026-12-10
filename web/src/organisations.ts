@@ -12,6 +12,7 @@ export interface Invitation {
 
 const messages: Record<string, string> = {
   owner_exists: '你已经创建了一个组织。',
+  owner_protected: '不能移除组织创建者。',
   email_not_found: '该邮箱尚未注册。',
   self_invite: '不能邀请自己。',
   already_member: '该用户已经是组织成员。',
@@ -32,7 +33,7 @@ export function needsRefresh(error: unknown) {
   return !(error instanceof APIError) || [403, 404, 409, 410].includes(error.status)
 }
 
-export function useAccountList<T>(request: SessionRequest, path: string) {
+export function useAccountList<T>(request: SessionRequest, path: string, onError?: (cause: unknown) => void) {
   const items = shallowRef<T[]>([])
   const loading = ref(true)
   const error = ref('')
@@ -50,7 +51,10 @@ export function useAccountList<T>(request: SessionRequest, path: string) {
       if (!Array.isArray(data)) throw new Error()
       if (current === version) items.value = data
     } catch (cause) {
-      if (current === version) error.value = errorMessage(cause)
+      if (current === version) {
+        error.value = errorMessage(cause)
+        onError?.(cause)
+      }
     } finally {
       if (current === version) loading.value = false
     }

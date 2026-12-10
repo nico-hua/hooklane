@@ -20,10 +20,12 @@ var (
 	ErrInvalidInput = errors.New("组织名称或邮箱格式不合法")
 	// ErrOwnerExists 表示用户已有自己创建的组织。
 	ErrOwnerExists = errors.New("每位用户最多创建一个组织")
-	// ErrForbidden 表示当前成员没有邀请权限。
-	ErrForbidden = errors.New("只有组织所有者可以邀请成员")
-	// ErrNotFound 表示组织或邀请在当前用户的范围内不存在。
-	ErrNotFound = errors.New("组织或邀请不存在")
+	// ErrForbidden 表示当前成员没有管理成员的权限。
+	ErrForbidden = errors.New("只有组织所有者可以管理成员")
+	// ErrOwnerProtected 表示不能移除组织所有者。
+	ErrOwnerProtected = errors.New("不能移除组织所有者")
+	// ErrNotFound 表示组织、成员或邀请在当前用户的范围内不存在。
+	ErrNotFound = errors.New("请求的资源不存在")
 	// ErrEmailNotFound 表示受邀邮箱尚未注册。
 	ErrEmailNotFound = errors.New("受邀邮箱尚未注册")
 	// ErrSelfInvite 表示邀请发起人与接收人相同。
@@ -96,6 +98,71 @@ func (s *Service) List(ctx context.Context, userID pgtype.UUID) ([]Organisation,
 	return orgs, nil
 }
 
+// Member 包含组织成员对本组织其他成员公开的资料。
+type Member struct {
+	UserID   string `json:"user_id"`
+	Email    string `json:"email"`
+	RoleType string `json:"role_type"`
+}
+
+// Members 在同一查询中校验成员资格并读取名册，保证权限和数据使用同一份数据库快照。
+func (s *Service) Members(ctx context.Context, userID, orgID pgtype.UUID) ([]Member, error) {
+	rows, err := userdb.New(s.pool).ListOrganisationMembers(ctx, userdb.ListOrganisationMembersParams{
+		OrganisationID: orgID, ViewerID: userID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 成员至少能看到自己，空结果表示该组织在调用者的范围内不存在。
+	if len(rows) == 0 {
+		return nil, ErrNotFound
+	}
+	members := make([]Member, 0, len(rows))
+	for _, row := range rows {
+		members = append(members, Member{UserID: row.UserID.String(), Email: row.Email, RoleType: row.RoleType})
+	}
+	return members, nil
+}
+
+// lockOwnedOrganisation 在当前事务中锁定可见组织，并按数据库中的所有者身份授权。
+func lockOwnedOrganisation(ctx context.Context, q *userdb.Queries, userID, orgID pgtype.UUID) error {
+	owner, err := q.LockVisibleOrganisation(ctx, userdb.LockVisibleOrganisationParams{ID: orgID, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if owner != userID {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// RemoveMember 串行化同一组织的移除和发邀操作，仅删除指定普通成员在该组织的成员关系。
+func (s *Service) RemoveMember(ctx context.Context, userID, orgID, targetID pgtype.UUID) error {
+	// 持有组织锁直到提交，使移除后到达的邀请能够看到最新的成员资格。
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := userdb.New(tx)
+		if err := lockOwnedOrganisation(ctx, q, userID, orgID); err != nil {
+			return err
+		}
+		if targetID == userID {
+			return ErrOwnerProtected
+		}
+		count, err := q.RemoveOrganisationMember(ctx, userdb.RemoveOrganisationMemberParams{
+			OrganisationID: orgID, OwnerID: userID, TargetID: targetID,
+		})
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // InvitationCreated 包含新邀请的标识。
 type InvitationCreated struct {
 	ID string `json:"id"`
@@ -107,15 +174,8 @@ func (s *Service) Invite(ctx context.Context, userID, orgID pgtype.UUID, email s
 	// 组织行锁串行化所有者的邀请请求，并允许其他事务并发检查成员外键。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := userdb.New(tx)
-		owner, err := q.LockVisibleOrganisation(ctx, userdb.LockVisibleOrganisationParams{ID: orgID, UserID: userID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
+		if err := lockOwnedOrganisation(ctx, q, userID, orgID); err != nil {
 			return err
-		}
-		if owner != userID {
-			return ErrForbidden
 		}
 		normalizedEmail, err := auth.NormalizeEmail(email)
 		if err != nil {

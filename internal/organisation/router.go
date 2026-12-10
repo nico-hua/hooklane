@@ -28,6 +28,8 @@ func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.L
 	routes := protected.Group("", withTimeout)
 	routes.POST("/organisations", h.create)
 	routes.GET("/organisations", h.list)
+	routes.GET("/organisations/:id/members", h.members)
+	routes.DELETE("/organisations/:id/members/:userID", h.removeMember)
 	routes.POST("/organisations/:id/invites", h.invite)
 	routes.GET("/me/organisation-invites", h.pending)
 	routes.POST("/me/organisation-invites/:id/accept", h.respond(true))
@@ -57,9 +59,8 @@ func readInput(c *gin.Context, dst any) error {
 }
 
 // resourceID 解析路径中的 UUID，无效标识与不存在的资源返回相同结果。
-func resourceID(c *gin.Context) (pgtype.UUID, error) {
+func resourceID(raw string) (pgtype.UUID, error) {
 	var id pgtype.UUID
-	raw := c.Param("id")
 	if err := id.Scan(raw); err != nil || !strings.EqualFold(id.String(), raw) {
 		return pgtype.UUID{}, ErrNotFound
 	}
@@ -93,9 +94,43 @@ func (h handler) list(c *gin.Context) {
 	c.JSON(http.StatusOK, orgs)
 }
 
+// members 读取路径指定的组织，通过认证用户的成员资格获取可见名册。
+func (h handler) members(c *gin.Context) {
+	id, err := resourceID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	members, err := h.service.Members(c.Request.Context(), auth.UserID(c), id)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, members)
+}
+
+// removeMember 解析组织与目标成员的标识，从认证上下文取得操作人。
+func (h handler) removeMember(c *gin.Context) {
+	orgID, err := resourceID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	targetID, err := resourceID(c.Param("userID"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	if err := h.service.RemoveMember(c.Request.Context(), auth.UserID(c), orgID, targetID); err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // invite 读取组织和目标邮箱，由服务校验当前用户的邀请权限。
 func (h handler) invite(c *gin.Context) {
-	id, err := resourceID(c)
+	id, err := resourceID(c.Param("id"))
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -129,7 +164,7 @@ func (h handler) pending(c *gin.Context) {
 func (h handler) respond(accept bool) gin.HandlerFunc {
 	// 每次请求仅能处理属于当前受邀用户的记录。
 	return func(c *gin.Context) {
-		id, err := resourceID(c)
+		id, err := resourceID(c.Param("id"))
 		if err == nil {
 			err = h.service.Respond(c.Request.Context(), auth.UserID(c), id, accept)
 		}
@@ -161,6 +196,7 @@ var businessErrors = []struct {
 	{ErrInvalidInput, http.StatusBadRequest, "invalid_input"},
 	{ErrOwnerExists, http.StatusConflict, "owner_exists"},
 	{ErrForbidden, http.StatusForbidden, "forbidden"},
+	{ErrOwnerProtected, http.StatusConflict, "owner_protected"},
 	{ErrNotFound, http.StatusNotFound, "not_found"},
 	{ErrEmailNotFound, http.StatusNotFound, "email_not_found"},
 	{ErrSelfInvite, http.StatusBadRequest, "self_invite"},

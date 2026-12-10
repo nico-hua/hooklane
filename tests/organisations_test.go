@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +89,7 @@ func TestOrganisations(t *testing.T) {
 	t.Run("acceptRollback", f.acceptRollback)
 	t.Run("constraints", f.constraints)
 	t.Run("invitationAndRoles", f.invitationAndRoles)
+	t.Run("memberRosterAndRemoval", f.memberRosterAndRemoval)
 	t.Run("expiryAndReinvite", f.expiryAndReinvite)
 	t.Run("concurrentDecisions", f.concurrentDecisions)
 }
@@ -218,10 +220,72 @@ func (f orgFixture) authentication(t *testing.T) {
 	id := "00000000-0000-0000-0000-000000000001"
 	for _, route := range []struct{ method, path string }{
 		{"GET", orgPath}, {"POST", orgPath}, {"POST", orgPath + "/" + id + "/invites"},
+		{"GET", orgPath + "/" + id + "/members"}, {"DELETE", orgPath + "/" + id + "/members/" + id},
 		{"GET", inboxPath}, {"POST", inboxPath + "/" + id + "/accept"}, {"POST", inboxPath + "/" + id + "/decline"},
 	} {
 		expectOrgStatus(t, f.call(t.Context(), route.method, route.path, "", ""), 401, "invalid_token")
 	}
+}
+
+// memberRosterAndRemoval 验证组织内的公开成员列表和移除权限，以及共享成员在另一组织中的归属。
+func (f orgFixture) memberRosterAndRemoval(t *testing.T) {
+	ctx := t.Context()
+	const (
+		ownerEmail = "z-owner@roster.example"
+		firstEmail = "a-member@roster.example"
+		lastEmail  = "b-member@roster.example"
+		otherEmail = "other-owner@roster.example"
+	)
+	owner := f.account(ctx, t, ownerEmail)
+	first := f.account(ctx, t, firstEmail)
+	last := f.account(ctx, t, lastEmail)
+	other := f.account(ctx, t, otherEmail)
+	org := createdID(t, f.call(ctx, "POST", orgPath, owner.token, `{"name":"成员列表"}`))
+	otherOrg := createdID(t, f.call(ctx, "POST", orgPath, other.token, `{"name":"其他组织"}`))
+	// 每次通过真实邀请和接受流程加入成员；同一账户可以出现在两份名单中。
+	join := func(orgID, ownerToken, email, memberToken string) {
+		t.Helper()
+		id := createdID(t, f.call(ctx, "POST", orgPath+"/"+orgID+"/invites", ownerToken, `{"email":"`+email+`"}`))
+		expectOrgStatus(t, f.call(ctx, "POST", inboxPath+"/"+id+"/accept", memberToken, ""), 204, "")
+	}
+	join(org, owner.token, lastEmail, last.token)
+	join(org, owner.token, firstEmail, first.token)
+	join(otherOrg, other.token, firstEmail, first.token)
+
+	path := orgPath + "/" + org + "/members"
+	otherPath := orgPath + "/" + otherOrg + "/members"
+	ownerRow := map[string]string{"user_id": owner.id, "email": ownerEmail, "role_type": "owner"}
+	firstRow := map[string]string{"user_id": first.id, "email": firstEmail, "role_type": "member"}
+	lastRow := map[string]string{"user_id": last.id, "email": lastEmail, "role_type": "member"}
+	otherRow := map[string]string{"user_id": other.id, "email": otherEmail, "role_type": "owner"}
+	// 按顺序比较所有公开字段，同时防止返回额外的账户资料。
+	expectRoster := func(rosterPath, token string, want ...map[string]string) {
+		t.Helper()
+		got := orgJSON[[]map[string]string](t, f.call(ctx, "GET", rosterPath, token, ""), 200)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("成员列表为 %+v，期望 %+v", got, want)
+		}
+	}
+	expectRoster(path, owner.token, ownerRow, firstRow, lastRow)
+	expectRoster(path, last.token, ownerRow, firstRow, lastRow)
+	expectOrgStatus(t, f.call(ctx, "GET", path, other.token, ""), 404, "not_found")
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+first.id, other.token, ""), 404, "not_found")
+	expectOrgStatus(t, f.call(ctx, "DELETE", otherPath+"/"+first.id, owner.token, ""), 404, "not_found")
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+other.id, owner.token, ""), 404, "not_found")
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+first.id, last.token, ""), 403, "forbidden")
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+owner.id, owner.token, ""), 409, "owner_protected")
+
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+first.id, owner.token, ""), 204, "")
+	expectOrgStatus(t, f.call(ctx, "DELETE", path+"/"+first.id, owner.token, ""), 404, "not_found")
+	expectOrgStatus(t, f.call(ctx, "GET", path, first.token, ""), 404, "not_found")
+	expectRoster(path, owner.token, ownerRow, lastRow)
+	expectRoster(otherPath, first.token, otherRow, firstRow)
+	orgs := orgJSON[[]orgSummary](t, f.call(ctx, "GET", orgPath, first.token, ""), 200)
+	if len(orgs) != 1 || orgs[0] != (orgSummary{otherOrg, "其他组织", "member"}) {
+		t.Fatalf("移除后的账户应只属于另一组织，实际为 %+v", orgs)
+	}
+	join(org, owner.token, firstEmail, first.token)
+	expectRoster(path, first.token, ownerRow, firstRow, lastRow)
 }
 
 // creation 验证名称规范化和创建竞争，并在数据库与成员列表中核对唯一的归属。

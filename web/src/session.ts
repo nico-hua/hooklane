@@ -6,16 +6,16 @@ export class APIError extends Error {
   }
 }
 
-export type SessionRequest = (path: string, post?: { body?: unknown }) => Promise<Response>
+export type SessionRequest = (path: string, options?: { method: 'POST' | 'DELETE'; body?: unknown }) => Promise<Response>
 
 export function sessionRequest(token: string, signal: AbortSignal, unauthorized: (code: string) => void): SessionRequest {
-  return async (path, post) => {
+  return async (path, options) => {
     const headers = new Headers({ Authorization: 'Bearer ' + token })
-    if (post?.body !== undefined) headers.set('Content-Type', 'application/json')
+    if (options?.body !== undefined) headers.set('Content-Type', 'application/json')
     const response = await fetch(path, {
-      method: post ? 'POST' : 'GET',
+      method: options?.method ?? 'GET',
       headers,
-      body: JSON.stringify(post?.body),
+      body: JSON.stringify(options?.body),
       cache: 'no-store',
       signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
     })

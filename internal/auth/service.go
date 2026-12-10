@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const tokenLifetime = 15 * time.Minute
+const tokenLifetime = 24 * time.Hour
 
 var (
 	errInvalidInput       = errors.New("邮箱或密码格式不合法")

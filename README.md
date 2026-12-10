@@ -2,6 +2,8 @@
 
 Hooklane 提供用户账户和组织协作功能。用户可以注册、登录，创建自己的组织，并通过站内通知接受或拒绝其他组织的邀请。每人最多创建一个组织，也可以作为成员加入多个组织。
 
+组织内的用户可以查看所有成员的邮箱和角色，创建者可以移除普通成员。
+
 后端使用 Go、Gin、pgx 和 sqlc，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 一起启动 Web、API、PostgreSQL 和 Redis。
 
 ## 快速开始
