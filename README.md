@@ -47,21 +47,29 @@ docker compose ps
 | 只更新 Vue 前端 | `docker compose up -d --build --no-deps --wait web` |
 | 查看 API 日志 | `docker compose logs --tail 30 api` |
 | 运行 Go 常规测试 | `go test ./...` |
+| 配置好宿主机环境后启动 API | `go run ./cmd` |
+| 在 Windows 上构建 API | `go build -o "$env:TEMP/hooklane-api.exe" ./cmd` |
 | 停止并保留数据库和 Redis 数据卷 | `docker compose down` |
 
 ## 项目结构
 
 | 目录 | 职责 |
 |---|---|
-| `cmd/api/` | Go 进程入口、配置和依赖装配 |
-| `internal/organisation/` | 组织、成员与站内邀请 |
-| `internal/project/` | 组织下的项目查询、创建、改名与权限校验 |
-| `internal/auth/`、`internal/health/`、`internal/postgres/` | 用户认证、健康检查和数据库访问 |
-| `sql/` | PostgreSQL 建表脚本和查询源文件 |
+| `cmd/main.go`、`cmd/config.go` | 进程启动、配置、服务装配与关闭 |
+| `api/router.go` | Gin 路由树、公开接口与 JWT 鉴权分组 |
+| `database/postgres/` | PostgreSQL 连接池与连接参数 |
+| `internal/auth/`、`internal/health/` | 认证、JWT 与健康检查 |
+| `internal/users/`、`internal/organisations/` | 用户记录、邮箱规范化、组织创建和组织列表 |
+| `internal/organisation_members/`、`internal/organisation_invites/` | 成员关系、站内邀请与通知 |
+| `internal/projects/` | 组织下的项目列表、详情、创建与改名 |
+| `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
+| `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和五个模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |
 
 ## 文档
+
+查找业务代码时，从对应模块的 `impl.go` 进入用例，再看同目录的 `queries.sql`。例如接受邀请的事务在 [邀请实现](internal/organisation_invites/impl.go)，锁定和更新邀请的 SQL 在 [邀请查询](internal/organisation_invites/queries.sql)，新增成员的 SQL 在 [成员查询](internal/organisation_members/queries.sql)。变更查询后使用[固定版本的 sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)更新各模块的 `repo/`。
 
 - [HTTP 接口文档](docs/接口文档.md) · 请求、响应、权限、错误码及 PowerShell 调用示例。
 - [本地开发指南](docs/本地开发.md) · 宿主机调试、数据库升级、sqlc 生成和测试命令。

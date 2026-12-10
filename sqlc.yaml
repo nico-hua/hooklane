@@ -5,9 +5,63 @@ sql:
       - sql/schema/users.sql
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
-    queries: sql/queries
+    queries: internal/users/queries.sql
     gen:
       go:
-        package: userdb
-        out: internal/postgres/userdb
+        package: repo
+        out: internal/users/repo
         sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+    queries: internal/organisations/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/organisations/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+    queries: internal/organisation_members/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/organisation_members/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+    queries: internal/organisation_invites/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/organisation_invites/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+    queries: internal/projects/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/projects/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true

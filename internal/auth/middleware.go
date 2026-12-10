@@ -12,6 +12,11 @@ import (
 
 const userIDKey = "hooklane.auth.userID"
 
+// RequireAccessToken 使用服务的签发密钥创建验证中间件，供调用方挂载到受保护分组。
+func (s *Service) RequireAccessToken() gin.HandlerFunc {
+	return RequireAccessToken(s.key)
+}
+
 // UserID 读取 RequireAccessToken 已验证的用户身份，供受保护的路由使用。
 func UserID(c *gin.Context) pgtype.UUID {
 	return c.MustGet(userIDKey).(pgtype.UUID)

@@ -17,7 +17,7 @@
 | ---------------- | ------------------------------------------ |
 | HTTP 服务        | Go、Gin                                    |
 | 数据访问         | PostgreSQL、pgx/v5、sqlc                   |
-| 数据库迁移       | Goose                                      |
+| 数据库初始化     | PostgreSQL 版本化建表 SQL、Docker Compose |
 | 缓存与异步任务   | Redis、Asynq                               |
 | 日志、指标与追踪 | Go `log/slog`、Prometheus、OpenTelemetry |
 | 测试             | Go `testing`、testify、Testcontainers    |
@@ -27,9 +27,10 @@
 
 ## 3. 项目结构与职责
 
-- `cmd/` 存放进程入口，负责配置加载、依赖装配、启动与关闭。API 和 Worker 按实际阶段建立各自入口。
-- `internal/` 存放项目内部实现，按职责或业务模块组织。避免让 `utils`、`common`、`helpers` 成为无法归类代码的堆放处。
-- `migrations/` 存放 Goose 迁移，`sql/queries/` 存放 sqlc 查询。生成代码放在明确的独立目录，通过项目约定的命令重新生成。
+- `cmd/main.go` 负责配置、服务装配、HTTP 监听和优雅停机，以 `go run ./cmd` 启动。PostgreSQL 连接池的实现位于 `database/postgres/`，由进程持有并关闭。
+- `api/router.go` 的 `NewRouter` 组装 Gin Engine、版本前缀和 JWT 鉴权分组。各模块在自己的 `router.go` 注册相对路径，完整 HTTP 链路的测试复用生产路由入口。
+- `internal/users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。
+- 按 `sqlc.yaml` 的配置从 `sql/schema/` 与模块查询生成各自的 `repo/`。使用固定版本的 [sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)。跨模块写入由发起用例持有事务，各模块 repo 绑定同一 `pgx.Tx`。
 - 单元测试与被测代码同包或相邻放置。跨模块集成测试和端到端测试可集中在 `tests/`。
 - Handler 负责协议解析、参数校验和响应映射；Service 负责用例编排和事务边界；数据访问层负责 SQL 执行与结果映射。业务模块不依赖 Gin 的请求对象。
 - 使用构造函数显式传入依赖。接口由使用方按需定义，保持小而明确。只有出现真实复用或替换需求时才增加抽象。
@@ -64,7 +65,7 @@
 
 ## 7. 数据、接口与安全
 
-- 数据库结构变更通过版本化迁移完成。已共享或执行的迁移通过新增迁移修正，避免改写历史。
+- 当前阶段的数据库结构使用 `sql/schema/` 中纳入版本管理的初始化脚本。新建表脚本需同步 Compose 初始化顺序、sqlc 配置以及已有卷的升级说明。
 - 修改 SQL 或 schema 后重新运行 sqlc，并检查生成差异。禁止手工修补生成文件。
 - 使用参数化 SQL。依赖唯一性、引用完整性或并发竞争结果的约束，应在数据库层落实。需要原子完成的写入使用同一事务和事务绑定的查询对象。
 - 事务保持短小，不在持有数据库行锁时等待外部 HTTP 请求。查询列表设置分页、稳定排序和数量上限。

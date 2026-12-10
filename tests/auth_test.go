@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,12 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/auth"
-	"github.com/nico-hua/hooklane/internal/health"
-	"github.com/nico-hua/hooklane/internal/postgres/userdb"
+	"github.com/nico-hua/hooklane/internal/users"
 	"github.com/testcontainers/testcontainers-go"
 	tcpg "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"golang.org/x/crypto/bcrypt"
@@ -107,14 +104,7 @@ func TestAuthFlow(t *testing.T) {
 	defer pool.Close()
 	key := make([]byte, 32)
 	rand.Read(key)
-	service, err := auth.NewService(userdb.New(pool), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	router := gin.New()
-	logger := slog.New(slog.DiscardHandler)
-	auth.RegisterRoutes(router, service, logger)
-	health.RegisterRoutes(router, pool, logger)
+	router := newTestRouter(t, pool, key)
 
 	const password = " 密码原样 AbC "
 	for _, bad := range []string{"", "密码太短", strings.Repeat("密", 25)} {
@@ -168,7 +158,7 @@ func TestAuthFlow(t *testing.T) {
 	}
 	checkToken(t, login.Token, id, key)
 	me := currentUser(router, login.Token)
-	var profile auth.PublicUser
+	var profile users.PublicUser
 	var fields map[string]json.RawMessage
 	if me.Code != 200 || json.Unmarshal(me.Body.Bytes(), &profile) != nil ||
 		json.Unmarshal(me.Body.Bytes(), &fields) != nil || len(fields) != 3 ||

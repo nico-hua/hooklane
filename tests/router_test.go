@@ -1,0 +1,34 @@
+//go:build integration
+
+package tests
+
+import (
+	"log/slog"
+	"net/http"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/api"
+	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/organisation_invites"
+	"github.com/nico-hua/hooklane/internal/organisation_members"
+	"github.com/nico-hua/hooklane/internal/organisations"
+	"github.com/nico-hua/hooklane/internal/projects"
+	"github.com/nico-hua/hooklane/internal/users"
+)
+
+// newTestRouter 用测试数据库和签名密钥装配生产路由，确保测试经过实际的鉴权分组。
+func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
+	t.Helper()
+	accounts, err := auth.NewService(users.NewService(pool), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api.NewRouter(api.Dependencies{
+		Pool: pool, Logger: slog.New(slog.DiscardHandler), Auth: accounts,
+		Organisations: organisations.NewService(pool),
+		Members:       organisationmembers.NewService(pool),
+		Invites:       organisationinvites.NewService(pool),
+		Projects:      projects.NewService(pool),
+	})
+}

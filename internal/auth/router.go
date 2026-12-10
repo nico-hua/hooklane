@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/nico-hua/hooklane/internal/users"
 )
 
 type handler struct {
@@ -18,12 +19,12 @@ type handler struct {
 	logger  *slog.Logger
 }
 
-// RegisterRoutes 注册用户认证接口，仅当前用户查询需要 Bearer 令牌。
-func RegisterRoutes(router gin.IRoutes, service *Service, logger *slog.Logger) {
+// RegisterRoutes 在公开分组注册登录和注册，在调用方已鉴权的分组注册当前用户查询。
+func RegisterRoutes(public, protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	router.POST("/v1/auth/register", h.register)
-	router.POST("/v1/auth/login", h.login)
-	router.GET("/v1/auth/me", RequireAccessToken(service.key), h.me)
+	public.POST("/auth/register", h.register)
+	public.POST("/auth/login", h.login)
+	protected.GET("/auth/me", h.me)
 }
 
 // me 使用中间件提供的身份读取当前用户，数据库不可用时走服务端错误响应。
@@ -97,8 +98,8 @@ func (h handler) fail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, errInvalidInput):
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "message": errInvalidInput.Error()})
-	case errors.Is(err, errEmailTaken):
-		c.JSON(http.StatusConflict, gin.H{"code": "email_taken", "message": errEmailTaken.Error()})
+	case errors.Is(err, users.ErrEmailTaken):
+		c.JSON(http.StatusConflict, gin.H{"code": "email_taken", "message": users.ErrEmailTaken.Error()})
 	case errors.Is(err, errInvalidCredentials):
 		c.JSON(http.StatusUnauthorized, gin.H{"code": "invalid_credentials", "message": errInvalidCredentials.Error()})
 	default:

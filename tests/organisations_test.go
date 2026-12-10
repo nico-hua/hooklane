@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,13 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nico-hua/hooklane/internal/auth"
-	"github.com/nico-hua/hooklane/internal/organisation"
-	"github.com/nico-hua/hooklane/internal/project"
 	"github.com/testcontainers/testcontainers-go"
 	tcpg "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
@@ -79,13 +74,9 @@ func TestOrganisations(t *testing.T) {
 		t.Fatal("无法打开临时连接池")
 	}
 	defer pool.Close()
-	router := gin.New()
 	key := make([]byte, 32)
 	rand.Read(key)
-	protected := router.Group("/v1", auth.RequireAccessToken(key))
-	logger := slog.New(slog.DiscardHandler)
-	organisation.RegisterRoutes(protected, organisation.NewService(pool), logger)
-	project.RegisterRoutes(protected, project.NewService(pool), logger)
+	router := newTestRouter(t, pool, key)
 	f := orgFixture{pool, router, key}
 	t.Run("authentication", f.authentication)
 	t.Run("creation", f.creation)

@@ -3,5 +3,9 @@
 !go.sum
 !cmd/
 !cmd/**
+!api/
+!api/**
+!database/
+!database/**
 !internal/
 !internal/**
