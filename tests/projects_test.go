@@ -46,7 +46,7 @@ func (f orgFixture) projectLifecycle(t *testing.T) {
 	owner := f.account(ctx, t, "project-life@example.com")
 	org := createdID(t, f.call(ctx, "POST", orgPath, owner.token, `{"name":"项目生命周期"}`))
 	path := orgPath + "/" + org + "/projects"
-	if list := orgJSON[[]projectView](t, f.call(ctx, "GET", path, owner.token, ""), 200); list == nil || len(list) != 0 {
+	if list := pageJSON[projectView](t, f.call(ctx, "GET", path, owner.token, ""), 0); list == nil || len(list) != 0 {
 		t.Fatalf("新组织应返回空项目数组，实际为 %#v", list)
 	}
 
@@ -127,7 +127,7 @@ func (f orgFixture) projectScope(t *testing.T) {
 	detailB := pathB + "/" + projectB.ID
 	const rename = `{"name":"新名"}`
 	for _, account := range []orgAccount{alice, bob} {
-		list := orgJSON[[]projectView](t, f.call(ctx, "GET", pathA, account.token, ""), 200)
+		list := pageJSON[projectView](t, f.call(ctx, "GET", pathA, account.token, ""), 1)
 		got := projectResponse(t, f.call(ctx, "GET", detailA, account.token, ""), 200)
 		if len(list) != 1 || list[0] != projectA || got != projectA {
 			t.Fatalf("成员读取项目列表或详情不正确：%+v，%+v", list, got)
@@ -184,7 +184,7 @@ func (f orgFixture) projectPagination(t *testing.T) {
 		{"", 0, 50}, {"?limit=100", 0, 100}, {"?limit=4&offset=49", 49, 53},
 		{"?offset=100", 100, 103}, {"?limit=1&offset=103", 103, 103},
 	} {
-		rows := orgJSON[[]projectView](t, f.call(ctx, "GET", path+page.query, owner.token, ""), 200)
+		rows := pageJSON[projectView](t, f.call(ctx, "GET", path+page.query, owner.token, ""), len(names))
 		want := names[page.start:page.end]
 		if rows == nil || len(rows) != len(want) {
 			t.Fatalf("%s 返回 %d 行，期望长度为 %d 的数组", page.query, len(rows), len(want))

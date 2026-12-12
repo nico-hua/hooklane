@@ -6,9 +6,12 @@ package repo
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	CountProjects(ctx context.Context, organisationID pgtype.UUID) (int64, error)
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
 	GetVisibleProject(ctx context.Context, arg GetVisibleProjectParams) (Project, error)
 	ListProjects(ctx context.Context, arg ListProjectsParams) ([]Project, error)

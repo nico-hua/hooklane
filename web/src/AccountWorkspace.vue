@@ -5,11 +5,12 @@ import Icon from './Icon.vue'
 import InviteInbox from './InviteInbox.vue'
 import MemberRoster from './MemberRoster.vue'
 import ProjectPage from './ProjectPage.vue'
-import { projectHref, readProjectRoute } from './projectRoutes'
+import { projectHref, readProjectRoute, type ProjectTab } from './projectRoutes'
 import { message } from './message'
 import { errorMessage, needsRefresh, useAccountList, type Organisation } from './organisations'
 import { APIError, type SessionRequest, type User } from './session'
 import './workspace.css'
+import './projectConsole.css'
 
 const props = defineProps<{ user: User; request: SessionRequest }>()
 const emit = defineEmits<{ logout: [] }>()
@@ -37,9 +38,21 @@ onBeforeUnmount(() => {
 
 function syncRoute() {
   inviteOpen.value = false
+  const previous = route.value
   route.value = readProjectRoute()
   message.clear()
+  // 同一项目内的历史导航只切换标签，保留列表、筛选条件及当前页。
+  if (previous?.projectID && previous.projectID === route.value?.projectID &&
+    previous.organisationID === route.value.organisationID) return
   void refresh()
+}
+
+function changeTab(tab: ProjectTab) {
+  if (!route.value?.projectID || route.value.tab === tab) return
+  const url = new URL(window.location.href)
+  url.searchParams.set('tab', tab)
+  window.history.pushState(null, '', url)
+  syncRoute()
 }
 
 function navigate(event: MouseEvent) {
@@ -102,7 +115,7 @@ function logout() {
 </script>
 
 <template>
-  <div class="account-shell">
+  <div class="account-shell" :class="{ 'project-console': route?.projectID }">
     <header class="account-header">
       <div class="account-bar">
         <div class="account-brand"><i class="mark" aria-hidden="true"></i>Hooklane</div>
@@ -110,7 +123,7 @@ function logout() {
       </div>
     </header>
     <main v-if="route" class="account-main project-main">
-      <a class="secondary project-back" href="/" @click="navigate">
+      <a v-if="!route.projectID || loading || error || !selectedOrganisation" class="secondary project-back" href="/" @click="navigate">
         <Icon name="arrow-left" />返回组织列表
       </a>
       <p v-if="loading" class="work-panel work-empty detail" role="status">正在加载组织…</p>
@@ -122,7 +135,7 @@ function logout() {
         <p class="message error" role="alert">资源不存在或不可访问。</p>
       </div>
       <ProjectPage v-else :key="projectHref(selectedOrganisation.id, route.projectID)" :org="selectedOrganisation"
-        :project-id="route.projectID" :request="request" @navigate="navigate" />
+        :project-id="route.projectID" :tab="route.tab" :request="request" @navigate="navigate" @change-tab="changeTab" />
     </main>
     <main v-else class="account-main">
       <h1 id="org-title">我的组织</h1>

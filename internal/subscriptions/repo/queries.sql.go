@@ -82,7 +82,7 @@ func (q *Queries) GetVisibleSubscription(ctx context.Context, arg GetVisibleSubs
 }
 
 const matchSubscriptions = `-- name: MatchSubscriptions :many
-SELECT s.id AS subscription_id, e.id AS endpoint_id
+SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url
 FROM endpoints AS e
 JOIN subscriptions AS s ON s.endpoint_id = e.id
 WHERE e.project_id = $1
@@ -99,6 +99,7 @@ type MatchSubscriptionsParams struct {
 type MatchSubscriptionsRow struct {
 	SubscriptionID pgtype.UUID
 	EndpointID     pgtype.UUID
+	TargetUrl      string
 }
 
 func (q *Queries) MatchSubscriptions(ctx context.Context, arg MatchSubscriptionsParams) ([]MatchSubscriptionsRow, error) {
@@ -110,7 +111,7 @@ func (q *Queries) MatchSubscriptions(ctx context.Context, arg MatchSubscriptions
 	var items []MatchSubscriptionsRow
 	for rows.Next() {
 		var i MatchSubscriptionsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.EndpointID); err != nil {
+		if err := rows.Scan(&i.SubscriptionID, &i.EndpointID, &i.TargetUrl); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

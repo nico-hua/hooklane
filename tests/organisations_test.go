@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -61,7 +62,8 @@ func TestOrganisations(t *testing.T) {
 	db, err := tcpg.Run(ctx, "postgres:17.12-bookworm",
 		tcpg.WithOrderedInitScripts(filepath.Join(schema, "users.sql"), filepath.Join(schema, "organisations.sql"),
 			filepath.Join(schema, "projects.sql"), filepath.Join(schema, "endpoints.sql"),
-			filepath.Join(schema, "subscriptions.sql")),
+			filepath.Join(schema, "subscriptions.sql"), filepath.Join(schema, "events.sql"),
+			filepath.Join(schema, "event_deliveries.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {
@@ -100,6 +102,11 @@ func TestOrganisations(t *testing.T) {
 	t.Run("subscriptionInput", f.subscriptionInput)
 	t.Run("subscriptionScope", f.subscriptionScope)
 	t.Run("subscriptionMatches", f.subscriptionMatches)
+	t.Run("eventRouting", f.eventRouting)
+	t.Run("eventRollbackAndConcurrency", f.eventRollbackAndConcurrency)
+	t.Run("eventInput", f.eventInput)
+	t.Run("eventScope", f.eventScope)
+	t.Run("eventPagination", f.eventPagination)
 }
 
 // acceptRollback 验证新增成员失败时，邀请仍可处理，随后重试能完成接受。
@@ -153,7 +160,7 @@ func (f orgFixture) call(ctx context.Context, method, path, token, body string) 
 	return rec
 }
 
-// expectOrgStatus 核对状态码和稳定的业务错误码，成功的无内容响应也应没有正文。
+// expectOrgStatus 核对状态码、错误码和空正文约定，确保错误响应不泄露资源总数。
 func expectOrgStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if rec.Code != status {
@@ -161,6 +168,9 @@ func expectOrgStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, c
 	}
 	if status == 204 && rec.Body.Len() != 0 {
 		t.Fatalf("204 携带了正文 %s", rec.Body)
+	}
+	if status >= 400 && len(rec.Header().Values("X-Total-Count")) != 0 {
+		t.Fatalf("错误响应 %d 不应返回 X-Total-Count", status)
 	}
 	if code != "" {
 		var failure struct{ Code string }
@@ -179,6 +189,16 @@ func orgJSON[T any](t *testing.T, rec *httptest.ResponseRecorder, status int) T 
 		t.Fatalf("无法解析响应 %s：%v", rec.Body, err)
 	}
 	return data
+}
+
+// pageJSON 核对分页前的可见记录总数，同时验证分页响应仍使用原有的 JSON 数组。
+func pageJSON[T any](t *testing.T, rec *httptest.ResponseRecorder, total int) []T {
+	t.Helper()
+	rows := orgJSON[[]T](t, rec, 200)
+	if got := rec.Header().Values("X-Total-Count"); len(got) != 1 || got[0] != strconv.Itoa(total) {
+		t.Fatalf("X-Total-Count 为 %q，期望 %d", got, total)
+	}
+	return rows
 }
 
 // createdID 读取新建资源的 ID，供后续 HTTP 请求和数据库断言使用。

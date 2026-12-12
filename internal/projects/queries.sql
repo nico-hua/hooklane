@@ -11,6 +11,10 @@ INSERT INTO projects (organisation_id, name)
 VALUES ($1, $2)
 RETURNING id, organisation_id, name, created_at, updated_at;
 
+-- name: CountProjects :one
+SELECT count(*) FROM projects
+WHERE organisation_id = $1;
+
 -- name: ListProjects :many
 SELECT id, organisation_id, name, created_at, updated_at FROM projects
 WHERE organisation_id = $1

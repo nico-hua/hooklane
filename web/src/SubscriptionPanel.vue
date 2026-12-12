@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { localTime } from './display'
 import type { Endpoint } from './endpoints'
 import { message } from './message'
 import { errorMessage } from './organisations'
@@ -17,6 +18,8 @@ interface Subscription {
 }
 
 const props = defineProps<{ collection: string; endpoint: Endpoint; writable: boolean; request: SessionRequest }>()
+// 写入期间同步禁用抽屉关闭和标签切换，避免误以为取消界面即可撤销提交。
+const busy = defineModel<boolean>('busy', { required: true })
 // 父组件按端点 ID 挂载，离开详情时一并取消订阅请求。
 const path = props.collection + '/' + encodeURIComponent(props.endpoint.id) + '/subscription'
 const scope = new AbortController()
@@ -25,7 +28,6 @@ const loading = ref(true)
 const loadError = ref('')
 const editing = ref(false)
 const formError = ref('')
-const busy = ref(false)
 const denied = ref(false)
 const canWrite = computed(() => props.writable && !denied.value)
 
@@ -117,8 +119,8 @@ onBeforeUnmount(() => scope.abort())
       <dt>订阅状态</dt>
       <dd><StatusSwitch :status="current.status" label="订阅启用状态" :writable="canWrite" :busy="busy"
         @toggle="save({ status: current.status === 'active' ? 'disabled' : 'active' })" /></dd>
-      <dt>创建时间</dt><dd><time :datetime="current.created_at">{{ new Date(current.created_at).toLocaleString('zh-CN') }}</time></dd>
-      <dt>更新时间</dt><dd><time :datetime="current.updated_at">{{ new Date(current.updated_at).toLocaleString('zh-CN') }}</time></dd>
+      <dt>创建时间</dt><dd><time :datetime="current.created_at">{{ localTime(current.created_at) }}</time></dd>
+      <dt>更新时间</dt><dd><time :datetime="current.updated_at">{{ localTime(current.updated_at) }}</time></dd>
     </dl>
     <SubscriptionForm v-if="editing && canWrite" :initial="current?.event_types" :busy="busy" :error="formError"
       @save="save({ event_types: $event })" @cancel="editing = false" />

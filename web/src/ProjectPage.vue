@@ -1,23 +1,27 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId } from 'vue'
+import Icon from './Icon.vue'
+import PanelTabs from './PanelTabs.vue'
+import Pagination from './Pagination.vue'
+import { readTotal } from './usePagedList'
+import ProjectInfoDialog from './ProjectInfoDialog.vue'
 import ProjectNameForm from './ProjectNameForm.vue'
 import FormDialog from './FormDialog.vue'
 import EndpointPanel from './EndpointPanel.vue'
+import EventPanel from './EventPanel.vue'
 import { message } from './message'
 import { errorMessage, type Organisation } from './organisations'
-import { projectHref } from './projectRoutes'
+import { projectHref, type Project, type ProjectTab } from './projectRoutes'
 import { APIError, type SessionRequest } from './session'
 
-interface Project {
-  id: string
-  organisation_id: string
-  name: string
-  created_at: string
-  updated_at: string
-}
-
-const props = defineProps<{ org: Organisation; projectId?: string; request: SessionRequest }>()
-const emit = defineEmits<{ navigate: [event: MouseEvent] }>()
+const props = defineProps<{ org: Organisation; projectId?: string; tab: ProjectTab; request: SessionRequest }>()
+const emit = defineEmits<{ navigate: [event: MouseEvent]; changeTab: [tab: ProjectTab] }>()
+const infoOpen = ref(false)
+const panelId = useId()
+const tabs = [
+  { value: 'endpoints', label: '端点管理', icon: 'endpoint' },
+  { value: 'events', label: '事件管理', icon: 'bolt' },
+] as const
 const listHref = projectHref(props.org.id)
 const api = '/v1' + listHref
 const scope = new AbortController()
@@ -25,7 +29,7 @@ const pageSize = 50
 const projects = shallowRef<Project[]>([])
 const detail = shallowRef<Project>()
 const page = ref(0)
-const hasNext = ref(false)
+const total = ref(0)
 const loading = ref(true)
 const error = ref('')
 const writeForbidden = ref(false)
@@ -57,12 +61,10 @@ async function load(index = page.value) {
   error.value = ''
   projects.value = []
   detail.value = undefined
-  hasNext.value = false
   page.value = index
   try {
-    // 多读一条判断是否还有下一页，避免整页恰好填满时显示空白尾页。
     const url = props.projectId ? api + '/' + encodeURIComponent(props.projectId) :
-      api + '?limit=' + (pageSize + 1) + '&offset=' + index * pageSize
+      api + '?limit=' + pageSize + '&offset=' + index * pageSize
     const res = await props.request(url, { signal: scope.signal })
     const data = await res.json()
     if (current !== revision) return
@@ -71,8 +73,8 @@ async function load(index = page.value) {
       detail.value = data
     } else {
       if (!Array.isArray(data) || !data.every(isProject)) throw new Error()
-      projects.value = data.slice(0, pageSize)
-      hasNext.value = data.length > pageSize
+      total.value = readTotal(res)
+      projects.value = data
     }
   } catch (cause) {
     if (current === revision && !(cause instanceof APIError && cause.status === 401)) error.value = problem(cause)
@@ -112,12 +114,17 @@ async function save(name: string, id?: string) {
   renameError.value = ''
   const url = id ? api + '/' + encodeURIComponent(id) : api
   try {
-    await props.request(url, { method: id ? 'PATCH' : 'POST', body: { name }, signal: scope.signal })
+    const response = await props.request(url, { method: id ? 'PATCH' : 'POST', body: { name }, signal: scope.signal })
+    if (props.projectId) {
+      const updated = await response.json()
+      if (!isProject(updated) || updated.id !== props.projectId) throw new Error()
+      detail.value = updated
+    }
     if (scope.signal.aborted) return
     editID.value = ''
     if (!id) newName.value = ''
     message.success(id ? '项目名称已更新。' : '项目已创建。')
-    await load(id ? page.value : 0)
+    if (!props.projectId) await load(id ? page.value : 0)
   } catch (cause) {
     if (scope.signal.aborted || (cause instanceof APIError && cause.status === 401)) return
     if (cause instanceof APIError && cause.status === 404) {
@@ -148,9 +155,15 @@ function dateTime(value: string) {
 </script>
 
 <template>
-  <header class="project-heading">
-    <div><p class="project-org-name">{{ org.name }}</p><h1>{{ projectId ? '项目详情' : '项目列表' }}</h1></div>
-    <a v-if="projectId" class="secondary project-entry" :href="listHref" @click="emit('navigate', $event)">返回项目列表</a>
+  <nav v-if="projectId" class="project-crumbs" aria-label="项目导航">
+    <a href="/" aria-label="返回组织列表" @click="emit('navigate', $event)">我的组织</a>
+    <Icon name="chevron-right" />
+    <a class="truncate" :href="listHref" aria-label="返回项目列表" :title="org.name" @click="emit('navigate', $event)">{{ org.name }}</a>
+    <Icon name="chevron-right" />
+    <span class="truncate" aria-current="page" :title="detail?.name">{{ detail?.name || '项目详情' }}</span>
+  </nav>
+  <header v-else class="project-heading">
+    <div><p class="project-org-name">{{ org.name }}</p><h1>项目列表</h1></div>
   </header>
   <p v-if="loading" class="work-panel work-empty detail" role="status">正在加载项目…</p>
   <div v-else-if="error" class="work-panel work-error">
@@ -158,19 +171,29 @@ function dateTime(value: string) {
     <button class="secondary" type="button" @click="load()">重新加载项目</button>
   </div>
   <template v-else-if="detail">
-    <section class="work-panel project-detail" aria-label="项目基本信息">
-      <h2>{{ detail.name }}</h2>
-      <dl>
-        <dt>项目 ID</dt><dd class="mono">{{ detail.id }}</dd>
-        <dt>项目名称</dt><dd>{{ detail.name }}</dd>
-        <dt>所属组织</dt><dd>{{ org.name }} <span class="detail mono">{{ detail.organisation_id }}</span></dd>
-        <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ dateTime(detail.created_at) }}</time></dd>
-        <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ dateTime(detail.updated_at) }}</time></dd>
-      </dl>
-      <button v-if="canWrite" :id="'rename-' + detail.id" class="secondary" type="button" aria-haspopup="dialog" @click="edit(detail)">改名</button>
+    <header class="console-heading">
+      <span class="project-icon"><Icon name="folder" /></span>
+      <h1 class="truncate" :title="detail.name">{{ detail.name }}</h1>
+      <button type="button" class="secondary" aria-haspopup="dialog" @click="infoOpen = true">
+        <Icon name="info" />项目信息
+      </button>
+      <button v-if="canWrite" :id="'rename-' + detail.id" class="secondary" type="button" aria-haspopup="dialog" @click="edit(detail)">
+        <Icon name="edit" />改名
+      </button>
+    </header>
+    <section class="work-panel console-card">
+      <PanelTabs :model-value="tab" :items="tabs" label="项目功能" :controls="panelId"
+        @update:model-value="emit('changeTab', $event === 'events' ? 'events' : 'endpoints')" />
+      <div :id="panelId" role="tabpanel" :aria-label="tab === 'events' ? '事件管理' : '端点管理'" class="console-body">
+        <KeepAlive>
+          <EndpointPanel v-if="tab === 'endpoints'" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
+            :project-id="detail.id" :owner="canWrite" :request="request" />
+          <EventPanel v-else :project-path="api + '/' + encodeURIComponent(detail.id)"
+            :project-id="detail.id" :owner="canWrite" :request="request" />
+        </KeepAlive>
+      </div>
     </section>
-    <EndpointPanel :key="detail.id" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
-      :project-id="detail.id" :owner="canWrite" :request="request" />
+    <ProjectInfoDialog v-if="infoOpen" :project="detail" :organisation="org.name" @close="infoOpen = false" />
   </template>
   <template v-else>
     <section v-if="canWrite" class="work-panel project-create" aria-labelledby="new-project-title">
@@ -193,11 +216,8 @@ function dateTime(value: string) {
         </ul>
       </template>
       <p v-else class="detail">暂无项目</p>
-      <nav v-if="page > 0 || hasNext" class="project-pages" aria-label="项目分页">
-        <button class="secondary" type="button" :disabled="busy || page === 0" @click="turnPage(page - 1)">上一页</button>
-        <span>第 {{ page + 1 }} 页</span>
-        <button class="secondary" type="button" :disabled="busy || !hasNext" @click="turnPage(page + 1)">下一页</button>
-      </nav>
+      <Pagination v-if="total > pageSize" label="项目" :page="page" :page-size="pageSize" :total="total"
+        :disabled="busy" @change="turnPage" />
     </section>
   </template>
   <FormDialog v-if="editID && canWrite" title="项目改名" :busy="busy" :error="renameError" @cancel="cancelEdit">

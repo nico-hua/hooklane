@@ -91,14 +91,15 @@ func (s *Service) SaveProject(ctx context.Context, userID, orgID pgtype.UUID, pr
 	return publicProject(row), nil
 }
 
-// Projects 用同一只读快照验证成员身份并读取分页，避免空组织与不可见组织混淆。
-func (s *Service) Projects(ctx context.Context, userID, orgID pgtype.UUID, limit int32, offset int64) ([]Project, error) {
+// Projects 在同一只读快照中验证成员身份并读取组织的项目分页与总数。
+func (s *Service) Projects(ctx context.Context, userID, orgID pgtype.UUID, limit int32, offset int64) ([]Project, int64, error) {
 	if limit < 1 || limit > 100 || offset < 0 {
-		return nil, errProjectInput
+		return nil, 0, errProjectInput
 	}
 	var rows []projectrepo.Project
+	var total int64
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	// 第二条查询沿用成员资格查询的快照，期间提交的成员移除不会造成两次读取不一致。
+	// 只有组织成员可以获知项目数量，偏移量越界时仍返回总数和空数组。
 	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
 		member, err := memberrepo.New(tx).IsOrganisationMember(ctx, memberrepo.IsOrganisationMemberParams{OrganisationID: orgID, UserID: userID})
 		if err != nil {
@@ -107,17 +108,22 @@ func (s *Service) Projects(ctx context.Context, userID, orgID pgtype.UUID, limit
 		if !member {
 			return errNotFound
 		}
-		rows, err = projectrepo.New(tx).ListProjects(ctx, projectrepo.ListProjectsParams{OrganisationID: orgID, PageLimit: limit, PageOffset: offset})
+		q := projectrepo.New(tx)
+		total, err = q.CountProjects(ctx, orgID)
+		if err != nil || offset >= total {
+			return err
+		}
+		rows, err = q.ListProjects(ctx, projectrepo.ListProjectsParams{OrganisationID: orgID, PageLimit: limit, PageOffset: offset})
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	projects := make([]Project, 0, len(rows))
 	for _, row := range rows {
 		projects = append(projects, publicProject(row))
 	}
-	return projects, nil
+	return projects, total, nil
 }
 
 // GetProject 用一次查询同时匹配组织、项目及访问者的成员关系，跨组织访问返回资源不存在。

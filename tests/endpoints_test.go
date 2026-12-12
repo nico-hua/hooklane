@@ -111,7 +111,7 @@ func (f orgFixture) endpointLifecycle(t *testing.T) {
 	if disabled != want || !disabled.UpdatedAt.After(merged.UpdatedAt) {
 		t.Fatalf("停用时的部分更新有误：%+v", disabled)
 	}
-	rows := orgJSON[[]endpointView](t, f.call(ctx, "GET", path, owner.token, ""), 200)
+	rows := pageJSON[endpointView](t, f.call(ctx, "GET", path, owner.token, ""), 2)
 	if len(rows) != 2 || rows[1] != disabled {
 		t.Fatalf("停用的端点应继续显示在列表中：%+v", rows)
 	}
@@ -146,7 +146,7 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	}
 	detail := pathA + "/" + a.ID
 	for _, token := range []string{ownerA.token, ownerB.token} {
-		rows := orgJSON[[]endpointView](t, f.call(ctx, "GET", pathA, token, ""), 200)
+		rows := pageJSON[endpointView](t, f.call(ctx, "GET", pathA, token, ""), 1)
 		got := orgJSON[endpointView](t, f.call(ctx, "GET", detail, token, ""), 200)
 		if len(rows) != 1 || rows[0] != a || got != a {
 			t.Fatalf("当前项目返回的端点不正确：列表 %+v，详情 %+v", rows, got)
@@ -205,7 +205,7 @@ func (f orgFixture) endpointPagination(t *testing.T) {
 		{"", 0, 50}, {"?limit=100", 0, 100}, {"?limit=3&offset=49", 49, 52},
 		{"?offset=100", 100, 101}, {"?offset=101", 101, 101},
 	} {
-		rows := orgJSON[[]endpointView](t, f.call(ctx, "GET", path+page.query, owner.token, ""), 200)
+		rows := pageJSON[endpointView](t, f.call(ctx, "GET", path+page.query, owner.token, ""), len(names))
 		want := names[page.start:page.end]
 		if rows == nil || len(rows) != len(want) {
 			t.Fatalf("%s 返回 %d 行，期望长度为 %d 的数组", page.query, len(rows), len(want))

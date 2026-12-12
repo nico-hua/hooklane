@@ -82,12 +82,12 @@ func (h handler) projects(c *gin.Context) {
 		h.fail(c, errProjectInput)
 		return
 	}
-	items, err := h.service.Projects(c.Request.Context(), auth.UserID(c), orgID, limit, offset)
+	items, total, err := h.service.Projects(c.Request.Context(), auth.UserID(c), orgID, limit, offset)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, items)
+	httpapi.WritePage(c, items, total)
 }
 
 // getProject 校验两个路径标识，由服务按当前用户的组织成员资格查询详情。

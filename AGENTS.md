@@ -29,7 +29,7 @@
 
 - `cmd/main.go` 负责配置、服务装配、HTTP 监听和优雅停机，以 `go run ./cmd` 启动。PostgreSQL 连接池的实现位于 `database/postgres/`，由进程持有并关闭。
 - `api/router.go` 的 `NewRouter` 组装 Gin Engine、版本前缀和 JWT 鉴权分组。各模块在自己的 `router.go` 注册相对路径，完整 HTTP 链路的测试复用生产路由入口。
-- `internal/` 下的 `users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/`、`endpoints/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。
+- `internal/` 下的 `users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/`、`endpoints/`、`subscriptions/`、`events/`、`event_deliveries/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。
 - 按 `sqlc.yaml` 的配置从 `sql/schema/` 与模块查询生成各自的 `repo/`。使用固定版本的 [sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)。跨模块写入由发起用例持有事务，各模块 repo 绑定同一 `pgx.Tx`。
 - 单元测试与被测代码同包或相邻放置。跨模块集成测试和端到端测试可集中在 `tests/`。
 - Handler 负责协议解析、参数校验和响应映射；Service 负责用例编排和事务边界；数据访问层负责 SQL 执行与结果映射。业务模块不依赖 Gin 的请求对象。

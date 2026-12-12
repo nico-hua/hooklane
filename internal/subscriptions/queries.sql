@@ -21,7 +21,7 @@ WHERE endpoint_id = sqlc.arg(endpoint_id)
 RETURNING *;
 
 -- name: MatchSubscriptions :many
-SELECT s.id AS subscription_id, e.id AS endpoint_id
+SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url
 FROM endpoints AS e
 JOIN subscriptions AS s ON s.endpoint_id = e.id
 WHERE e.project_id = sqlc.arg(project_id)

@@ -1,32 +1,41 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef } from 'vue'
+import CopyValue from './CopyValue.vue'
+import DetailDrawer from './DetailDrawer.vue'
 import EndpointForm from './EndpointForm.vue'
+import FormDialog from './FormDialog.vue'
+import Icon from './Icon.vue'
+import Pagination from './Pagination.vue'
+import PanelTabs from './PanelTabs.vue'
 import StatusSwitch from './StatusSwitch.vue'
 import SubscriptionPanel from './SubscriptionPanel.vue'
-import FormDialog from './FormDialog.vue'
+import { localTime } from './display'
 import { type Endpoint, type EndpointChanges } from './endpoints'
 import { message } from './message'
 import { errorMessage } from './organisations'
 import { APIError, type SessionRequest } from './session'
+import { usePagedList } from './usePagedList'
 
 const props = defineProps<{ collection: string; projectId: string; owner: boolean; request: SessionRequest }>()
-const pageSize = 20
 const scope = new AbortController()
 let reading: AbortController | undefined
-const rows = shallowRef<Endpoint[]>([])
 const detail = shallowRef<Endpoint>()
+const detailError = ref('')
 const selected = ref('')
-const page = ref(0)
-const hasNext = ref(false)
-const loading = ref(true)
+const tab = ref('info')
+const tabs = [{ value: 'info', label: '基本信息' }, { value: 'subscription', label: '事件订阅' }]
 const busy = ref(false)
 const editing = ref(false)
 const formError = ref('')
 const disabling = shallowRef<Endpoint>()
 const denied = ref(false)
-const error = ref('')
 const confirmDialog = ref<HTMLDialogElement>()
 const writable = computed(() => props.owner && !denied.value)
+const { viewport, rows, loading, error, page, pageSize, total, readPage } = usePagedList<Endpoint>(list, isEndpoint, problem)
+
+function list(query: URLSearchParams, signal: AbortSignal) {
+  return props.request(props.collection + '?' + query, { signal })
+}
 
 function isEndpoint(value: Endpoint | null): value is Endpoint {
   return !!value && value.project_id === props.projectId && typeof value.id === 'string' && typeof value.name === 'string' &&
@@ -43,40 +52,38 @@ function problem(cause: unknown) {
   return errorMessage(cause)
 }
 
-async function read(id: string, index = page.value) {
+// 列表按创建时间排序，编辑、启停和重新读取详情都无需重排或跳页。
+function syncEndpoint(data: Endpoint, id: string) {
+  if (!isEndpoint(data) || data.id !== id) throw new Error('端点响应无效')
+  if (selected.value === id) detail.value = data
+  rows.value = rows.value.map(row => row.id === id ? data : row)
+}
+
+async function openDetail(id: string) {
   reading?.abort()
   reading = new AbortController()
-  const signal = AbortSignal.any([reading.signal, scope.signal])
+  const { signal } = reading
   selected.value = id
-  page.value = index
-  editing.value = false
-  loading.value = true
-  error.value = ''
+  tab.value = 'info'
+  detailError.value = ''
   detail.value = undefined
-  rows.value = []
-  hasNext.value = false
   try {
-    const suffix = id ? '/' + encodeURIComponent(id) : '?limit=' + (pageSize + 1) + '&offset=' + index * pageSize
-    const res = await props.request(props.collection + suffix, { signal })
+    const res = await props.request(props.collection + '/' + encodeURIComponent(id), { signal })
     const data = await res.json()
-    if (signal.aborted) return
-    if (id) {
-      if (!isEndpoint(data) || data.id !== id) throw new Error()
-      detail.value = data
-    } else {
-      if (!Array.isArray(data) || !data.every(isEndpoint)) throw new Error()
-      rows.value = data.slice(0, pageSize)
-      hasNext.value = data.length > pageSize
-    }
+    if (!signal.aborted) syncEndpoint(data, id)
   } catch (cause) {
-    if (!signal.aborted && !(cause instanceof APIError && cause.status === 401)) error.value = problem(cause)
-  } finally {
-    if (!signal.aborted) loading.value = false
+    if (!signal.aborted && !(cause instanceof APIError && cause.status === 401)) detailError.value = problem(cause)
   }
 }
 
+function closeDetail() {
+  reading?.abort()
+  selected.value = ''
+  detail.value = undefined
+}
+
 async function save(changes: EndpointChanges, id = selected.value) {
-  if (!writable.value || busy.value || loading.value || error.value || !Object.keys(changes).length) return
+  if (!writable.value || busy.value || !Object.keys(changes).length) return
   formError.value = ''
   busy.value = true
   try {
@@ -84,32 +91,40 @@ async function save(changes: EndpointChanges, id = selected.value) {
       method: id ? 'PATCH' : 'POST', body: changes, signal: scope.signal,
     })
     if (scope.signal.aborted) return
-    if (changes.status) {
-      const updated = await response.json()
-      if (scope.signal.aborted) return
-      if (!isEndpoint(updated) || updated.id !== id) throw new Error()
-      if (selected.value === id) detail.value = updated
-      else rows.value = rows.value.map(row => row.id === id ? updated : row)
-      message.success(updated.status === 'active' ? '端点已启用。' : '端点已停用。')
+    if (!id) {
+      editing.value = false
+      message.success('端点已创建。')
+      await readPage(0)
       return
     }
-    message.success(id ? '端点已更新。' : '端点已创建。')
-    await read(selected.value, id ? page.value : 0)
+    const updated = await response.json()
+    if (scope.signal.aborted) return
+    syncEndpoint(updated, id)
+    editing.value = false
+    if (changes.status) message.success(updated.status === 'active' ? '端点已启用。' : '端点已停用。')
+    else message.success('端点已更新。')
+    // 窗口缩放可能刚好触发了分页请求，防止旧列表覆盖保存结果。
+    if (loading.value) await readPage(page.value)
   } catch (cause) {
     if (scope.signal.aborted || (cause instanceof APIError && cause.status === 401)) return
     if (cause instanceof APIError && cause.status === 404) {
-      detail.value = undefined
-      rows.value = []
       editing.value = false
-      error.value = problem(cause)
-    } else {
-      if (editing.value && !(cause instanceof APIError && cause.status === 403)) formError.value = problem(cause)
-      else message.error(problem(cause))
-      if (cause instanceof APIError && cause.status === 403) {
-        denied.value = true
-        await read(selected.value)
+      if (selected.value) {
+        detail.value = undefined
+        detailError.value = problem(cause)
+      } else {
+        rows.value = []
+        total.value = 0
+        error.value = problem(cause)
       }
-    }
+    } else if (cause instanceof APIError && cause.status === 403) {
+      denied.value = true
+      editing.value = false
+      message.error(problem(cause))
+      if (selected.value) await openDetail(selected.value)
+      else await readPage()
+    } else if (editing.value) formError.value = problem(cause)
+    else message.error(problem(cause))
   } finally {
     busy.value = false
   }
@@ -135,63 +150,80 @@ function openForm() {
   editing.value = true
 }
 
-function localTime(value: string) { return new Date(value).toLocaleString('zh-CN') }
-
-onMounted(() => { void read('') })
+// 浏览器前进、后退也能切换主标签，不能让隐藏的原生对话框占用焦点。
+onDeactivated(() => {
+  editing.value = false
+  confirmDialog.value?.close()
+  closeDetail()
+})
 onBeforeUnmount(() => {
+  reading?.abort()
   scope.abort()
   if (confirmDialog.value?.open) confirmDialog.value.close()
 })
 </script>
 
 <template>
-  <section class="work-panel endpoint-panel" aria-labelledby="endpoint-heading">
-    <div class="endpoint-heading">
-      <h2 id="endpoint-heading">端点</h2>
-      <button v-if="selected" class="secondary" type="button" :disabled="busy" @click="read('')">返回端点列表</button>
-      <button v-else-if="writable && !loading && !error" class="action" type="button" aria-haspopup="dialog" :disabled="busy" @click="openForm">创建端点</button>
+  <section class="console-panel" aria-label="端点管理">
+    <div class="panel-tools">
+      <h2>端点列表</h2>
+      <button v-if="writable" class="action" type="button" aria-haspopup="dialog"
+        :disabled="busy || loading || !!error" @click="openForm"><Icon name="plus" />创建端点</button>
     </div>
-    <p v-if="loading" class="detail" role="status">正在加载端点…</p>
-    <div v-else-if="error" class="work-error">
-      <p class="message error" role="alert">{{ error }}</p>
-      <button class="secondary" type="button" @click="read(selected)">重新加载端点</button>
+    <div class="data-columns endpoint-grid" aria-hidden="true">
+      <span>端点名称</span><span>目标 URL</span><span>状态</span><span>更新时间</span><span>操作</span>
     </div>
-    <template v-else-if="detail">
-      <h3>{{ detail.name }}</h3>
-      <dl class="endpoint-metadata">
-        <dt>端点 ID</dt><dd class="mono">{{ detail.id }}</dd>
-        <dt>项目 ID</dt><dd class="mono">{{ detail.project_id }}</dd>
-        <dt>目标 URL</dt><dd>{{ detail.target_url }}</dd>
-        <dt>描述</dt><dd class="endpoint-description">{{ detail.description || '—' }}</dd>
-        <dt>状态</dt>
-        <dd><StatusSwitch :status="detail.status" :label="detail.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(detail)" /></dd>
-        <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ localTime(detail.created_at) }}</time></dd>
-        <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ localTime(detail.updated_at) }}</time></dd>
-      </dl>
-      <div v-if="writable" class="endpoint-actions">
-        <button class="secondary" type="button" aria-haspopup="dialog" :disabled="busy" @click="openForm">编辑端点</button>
+    <div ref="viewport" class="data-viewport">
+      <p v-if="loading" class="panel-state" role="status">正在加载端点…</p>
+      <div v-else-if="error" class="panel-state">
+        <p class="message error" role="alert">{{ error }}</p>
+        <button class="secondary" type="button" @click="readPage()">重新加载端点</button>
       </div>
-      <SubscriptionPanel :key="detail.id" :endpoint="detail" :collection="collection" :writable="writable" :request="request" />
-    </template>
-    <template v-else>
-      <template v-if="rows.length">
-        <div class="endpoint-columns" aria-hidden="true"><span>端点名称</span><span>目标 URL</span><span>状态</span><span>更新时间</span></div>
-        <ul class="endpoint-list" aria-label="端点列表">
-          <li v-for="row in rows" :key="row.id">
-            <button class="endpoint-name" type="button" :disabled="busy" @click="read(row.id)">{{ row.name }}</button>
-            <span class="endpoint-url">{{ row.target_url }}</span>
-            <StatusSwitch :status="row.status" :label="row.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(row)" />
-            <time :datetime="row.updated_at">{{ localTime(row.updated_at) }}</time>
-          </li>
-        </ul>
+      <ul v-else-if="rows.length" class="data-list" aria-label="端点列表">
+        <li v-for="row in rows" :key="row.id" class="endpoint-grid">
+          <button class="data-link truncate" type="button" :title="row.name" aria-haspopup="dialog"
+            :disabled="busy" @click="openDetail(row.id)">{{ row.name }}</button>
+          <span class="truncate" :title="row.target_url">{{ row.target_url }}</span>
+          <StatusSwitch :status="row.status" :label="row.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(row)" />
+          <time class="truncate" :datetime="row.updated_at" :title="localTime(row.updated_at)">{{ localTime(row.updated_at) }}</time>
+          <button class="row-action" type="button" aria-haspopup="dialog" :disabled="busy" @click="openDetail(row.id)">详情</button>
+        </li>
+      </ul>
+      <p v-else class="panel-state">暂无端点</p>
+    </div>
+    <Pagination label="端点" :page="page" :page-size="pageSize" :total="total" :disabled="busy || loading" @change="readPage" />
+
+    <DetailDrawer v-if="selected" title="端点详情" :busy="busy" @close="closeDetail">
+      <template v-if="detail" #tabs>
+        <PanelTabs v-model="tab" label="端点详情" :items="tabs" :disabled="busy" />
       </template>
-      <p v-else class="detail">暂无端点</p>
-      <nav v-if="page || hasNext" class="project-pages" aria-label="端点分页">
-        <button class="secondary" type="button" :disabled="busy || !page" @click="read('', page - 1)">上一页</button>
-        <span>第 {{ page + 1 }} 页</span>
-        <button class="secondary" type="button" :disabled="busy || !hasNext" @click="read('', page + 1)">下一页</button>
-      </nav>
-    </template>
+      <div v-if="detailError" class="panel-state">
+        <p class="message error" role="alert">{{ detailError }}</p>
+        <button class="secondary" type="button" @click="openDetail(selected)">重新加载端点</button>
+      </div>
+      <p v-else-if="!detail" class="panel-state" role="status">正在加载端点详情…</p>
+      <template v-else>
+        <dl v-if="tab === 'info'" class="endpoint-metadata">
+          <dt>端点名称</dt><dd>{{ detail.name }}</dd>
+          <dt>端点 ID</dt><dd><CopyValue label="端点 ID" :value="detail.id" /></dd>
+          <dt>项目 ID</dt><dd><CopyValue label="项目 ID" :value="detail.project_id" /></dd>
+          <dt>目标 URL</dt><dd><CopyValue label="目标 URL" :value="detail.target_url" /></dd>
+          <dt>描述</dt><dd class="endpoint-description">{{ detail.description || '—' }}</dd>
+          <dt>状态</dt>
+          <dd><StatusSwitch :status="detail.status" :label="detail.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(detail)" /></dd>
+          <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ localTime(detail.created_at) }}</time></dd>
+          <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ localTime(detail.updated_at) }}</time></dd>
+        </dl>
+        <!-- 首次查看订阅时才请求，切回基本信息保留订阅，关闭抽屉时一并释放。 -->
+        <KeepAlive>
+          <SubscriptionPanel v-if="tab === 'subscription'" :key="detail.id" v-model:busy="busy"
+            :endpoint="detail" :collection="collection" :writable="writable" :request="request" />
+        </KeepAlive>
+      </template>
+      <template v-if="detail && writable && tab === 'info'" #footer>
+        <button class="action" type="button" aria-haspopup="dialog" :disabled="busy" @click="openForm">编辑端点</button>
+      </template>
+    </DetailDrawer>
     <FormDialog v-if="writable && editing" :title="detail ? '编辑端点' : '创建端点'" :busy="busy" :error="formError" @cancel="editing = false">
       <EndpointForm :initial="detail" :busy="busy" @save="save" @cancel="editing = false" />
     </FormDialog>

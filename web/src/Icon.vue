@@ -1,5 +1,11 @@
 <script setup lang="ts">
 const paths = {
+  'chevron-left': 'M15 5l-7 7 7 7',
+  'chevron-right': 'M9 5l7 7-7 7',
+  endpoint: 'M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M22 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M15 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M8 6h8 M6.5 8.6l4 6.8 M17.5 8.6l-4 6.8',
+  bolt: 'M14 2 4 14h7l-1 8 10-12h-7z',
+  folder: 'M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
+  edit: 'M15 5l4 4M4 16 17 3a1.5 1.5 0 0 1 2 0l2 2a1.5 1.5 0 0 1 0 2L8 20l-5 1z',
   'arrow-left': 'M20 12H4 M11 5l-7 7 7 7',
   building: 'M4 21V5l11-2v18 M15 9h5v12 M2 21h20 M8 8h1 M8 12h1 M8 16h1 M12 7h.1 M12 11h.1 M12 15h.1',
   users: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M17 4a4 4 0 0 1 0 7 M20 20v-2a4 4 0 0 0-3-4',

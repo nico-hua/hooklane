@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countEndpoints = `-- name: CountEndpoints :one
+SELECT count(*) FROM endpoints
+WHERE project_id = $1
+`
+
+func (q *Queries) CountEndpoints(ctx context.Context, projectID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countEndpoints, projectID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createEndpoint = `-- name: CreateEndpoint :one
 INSERT INTO endpoints (project_id, name, target_url, description)
 VALUES ($1, $2, $3, $4)

@@ -2,11 +2,20 @@ package httpapi
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/gin-gonic/gin"
 )
 
 var errInvalidPage = errors.New("分页参数无效")
+
+// WritePage 把满足筛选条件的总条数写入响应头，响应体保持为当前页的数组。
+func WritePage[T any](c *gin.Context, items []T, total int64) {
+	c.Header("X-Total-Count", strconv.FormatInt(total, 10))
+	c.JSON(http.StatusOK, items)
+}
 
 // ParsePage 解析 limit 和 offset，默认每页 50 条，最多 100 条，并拒绝重复或溢出的参数。
 func ParsePage(rawQuery string) (int32, int64, error) {

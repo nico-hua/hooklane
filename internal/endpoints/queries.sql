@@ -24,6 +24,10 @@ SET name = COALESCE(sqlc.narg(name)::text, name),
 WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(id)
 RETURNING *;
 
+-- name: CountEndpoints :one
+SELECT count(*) FROM endpoints
+WHERE project_id = sqlc.arg(project_id);
+
 -- name: ListEndpoints :many
 SELECT * FROM endpoints
 WHERE project_id = sqlc.arg(project_id)

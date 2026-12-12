@@ -142,7 +142,7 @@
 .confirm-remove { background: var(--danger); color: white; border: 1px solid transparent; border-radius: 8px; font-weight: 600; padding: 9px 16px; }
 .confirm-remove:hover { filter: brightness(.92); }
 
-.org-actions, .project-heading, .project-pages { display: flex; align-items: center; gap: 10px; }
+.org-actions, .project-heading { display: flex; align-items: center; gap: 10px; }
 .project-entry { text-decoration: none; }
 .project-entry:hover { color: var(--blue); background: #edf4ff; }
 .project-link { color: var(--blue); text-underline-offset: 3px; }
@@ -162,9 +162,9 @@
 .project-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; }
 .project-heading h1 { margin-bottom: 0; }
 .project-org-name { margin-bottom: 4px; font-size: .88rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
-.project-list-panel, .project-create, .project-detail { padding: clamp(18px, 2.2vw, 28px); }
+.project-list-panel, .project-create { padding: clamp(18px, 2.2vw, 28px); }
 .project-create { margin-bottom: 18px; }
-.project-create h2, .project-detail h2 { margin-bottom: 18px; }
+.project-create h2 { margin-bottom: 18px; }
 .project-list { list-style: none; margin: 0; padding: 0; }
 .project-columns, .project-row { display: grid; grid-template-columns: minmax(0, 1fr) 170px; align-items: center; gap: 14px; padding-inline: 12px; }
 .project-columns.manageable, .project-row.manageable { grid-template-columns: minmax(0, 1fr) 170px 56px; }
@@ -175,27 +175,13 @@
 .project-row time { color: var(--muted); font-size: .85rem; }
 .project-link { justify-self: start; font-weight: 600; overflow-wrap: anywhere; }
 .project-name-form small { display: block; margin-top: 6px; }
-.project-pages { justify-content: center; border-top: 1px solid var(--line); padding-top: 16px; margin-top: 12px; color: var(--muted); font-size: .88rem; }
-.project-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px 24px; margin-bottom: 22px; }
-.project-detail dt { color: var(--muted); }
-.project-detail dd { overflow-wrap: anywhere; }
-.project-detail dd span { display: block; font-size: .84rem; }
-
-.endpoint-panel { margin-top: 18px; padding: clamp(18px, 2.2vw, 28px); }
+.project-list-panel .data-pagination { margin-top: 12px; }
 .endpoint-heading, .endpoint-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .endpoint-heading { justify-content: space-between; margin-bottom: 18px; }
 .endpoint-actions { margin-top: 14px; }
 .endpoint-form { margin: 0; }
 .endpoint-form label:not(:first-child) { margin-top: 14px; }
 .endpoint-form textarea { display: block; width: 100%; resize: vertical; font: inherit; color: var(--text); padding: 11px 14px; border: 1px solid #bdccdd; border-radius: 8px; }
-.endpoint-list { list-style: none; padding: 0; margin: 0; }
-.endpoint-columns, .endpoint-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) 100px 155px; align-items: center; gap: 12px; padding: 10px; }
-.endpoint-columns { font-size: .76rem; color: var(--muted); font-weight: 600; border-radius: 6px; background: #f3f6fa; }
-.endpoint-list li { min-height: 50px; }
-.endpoint-list li + li { border-top: 1px solid var(--line); }
-.endpoint-name { justify-self: start; border: 0; background: transparent; padding: 4px 0; color: var(--blue); font-weight: 600; text-align: left; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
-.endpoint-url, .endpoint-panel dd { overflow-wrap: anywhere; }
-.endpoint-url, .endpoint-list time { font-size: .85rem; }
 .endpoint-status { width: fit-content; border-radius: 5px; padding: 3px 7px; font-size: .78rem; background: #eef2f7; color: #536276; }
 .endpoint-status.active { background: #e3f1eb; color: #246145; }
 .endpoint-switch { display: inline-flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; padding: 3px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .82rem; white-space: nowrap; }
@@ -204,12 +190,7 @@
 .endpoint-switch[aria-checked="true"] .switch-track { background: var(--blue); }
 .endpoint-switch[aria-checked="true"] .switch-track::after { transform: translateX(14px); }
 @media (prefers-reduced-motion: reduce) { .switch-track::after { transition: none; } }
-.endpoint-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 24px; margin: 16px 0 20px; }
-.endpoint-metadata dt, .endpoint-list time { color: var(--muted); }
 .endpoint-description { white-space: pre-wrap; }
-.subscription-panel { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 22px; }
-.subscription-panel dl { margin-bottom: 0; align-items: center; }
-.subscription-warning { margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: #fff6de; color: #82500b; font-size: .88rem; }
 .subscription-form .all-events { display: flex; align-items: center; gap: 9px; margin: 0; cursor: pointer; }
 .all-events input { width: 17px; height: 17px; margin: 0; accent-color: var(--blue); }
 .subscription-form .all-events + label { margin-top: 20px; }
@@ -222,7 +203,14 @@
 .event-editor input { flex: 1 1 142px; padding: 7px 5px; border: 0; box-shadow: none; }
 .event-editor .quiet { margin-left: auto; color: var(--blue); }
 .event-editor + small { display: block; padding-top: 7px; }
-
+.event-dialog { width: min(580px, calc(100% - 32px)); }
+.event-editor-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 6px; }
+.event-dialog .event-editor-heading label { margin: 0; }
+.event-editor-heading .quiet { color: var(--blue); }
+.event-dialog textarea, .event-data {
+  font: .87rem/1.6 "IBM Plex Mono", Consolas, monospace;
+  background: var(--canvas);
+}
 @media (max-width: 800px) {
   .account-layout { grid-template-columns: minmax(0, 1fr); }
 }
@@ -247,10 +235,4 @@
   .project-row, .project-row.manageable { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 12px 0; }
   .project-row time { grid-column: 1; grid-row: 2; }
   .project-row .quiet { grid-column: 2; grid-row: 1 / span 2; }
-  .project-detail dl { gap: 12px; }
-  .endpoint-columns { display: none; }
-  .endpoint-list li { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; padding-inline: 0; }
-  .endpoint-status, .endpoint-switch { grid-column: 2; grid-row: 1; }
-  .endpoint-url, .endpoint-list time { grid-column: 1 / -1; }
-  .endpoint-metadata { gap: 10px; }
 }

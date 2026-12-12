@@ -6,9 +6,12 @@ package repo
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	CountEndpoints(ctx context.Context, projectID pgtype.UUID) (int64, error)
 	CreateEndpoint(ctx context.Context, arg CreateEndpointParams) (Endpoint, error)
 	GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpointParams) (Endpoint, error)
 	ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]Endpoint, error)

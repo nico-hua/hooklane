@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { onMounted, useId } from 'vue'
+import { message } from './message'
+import { useModal } from './useModal'
 
 defineProps<{ title: string; busy: boolean; error?: string }>()
 const emit = defineEmits<{ cancel: [] }>()
-const dialog = ref<HTMLDialogElement>()
 const titleId = useId()
-onMounted(() => dialog.value?.showModal())
-onBeforeUnmount(() => dialog.value?.close())
+// 新建表单只展示本次操作的反馈，避免把上一条全局错误移入弹窗。
+onMounted(message.clear)
+const dialog = useModal()
 </script>
 
 <template>

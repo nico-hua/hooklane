@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
-import { currentMessage, message } from './message'
+import { currentMessage, message, messageTarget } from './message'
 
 const icons = { success: 'check', error: 'alert', info: 'info' } as const
 
@@ -9,15 +9,17 @@ onBeforeUnmount(message.clear)
 </script>
 
 <template>
-  <div v-if="currentMessage" class="message-host">
-    <div class="notice-card" :class="currentMessage.kind">
-      <span class="notice-icon" aria-hidden="true"><Icon :name="icons[currentMessage.kind]" /></span>
-      <span class="notice-text" :role="currentMessage.kind === 'error' ? 'alert' : 'status'">{{ currentMessage.text }}</span>
-      <button class="notice-close" type="button" aria-label="关闭提示" @click="message.clear">
-        <Icon name="x" />
-      </button>
+  <Teleport :to="messageTarget ?? 'body'">
+    <div v-if="currentMessage" class="message-host">
+      <div class="notice-card" :class="currentMessage.kind">
+        <span class="notice-icon" aria-hidden="true"><Icon :name="icons[currentMessage.kind]" /></span>
+        <span class="notice-text" :role="currentMessage.kind === 'error' ? 'alert' : 'status'">{{ currentMessage.text }}</span>
+        <button class="notice-close" type="button" aria-label="关闭提示" @click="message.clear">
+          <Icon name="x" />
+        </button>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -44,7 +46,9 @@ onBeforeUnmount(message.clear)
   box-shadow: 0 5px 20px #17203016, 0 1px 3px #1720300d;
   pointer-events: auto;
 }
-.notice-card.success { --notice-color: #197651; --notice-tint: #e6f5ec; }
+.notice-card.success { --notice-color: #197651; --notice-tint: #e6f5ec; pointer-events: none; }
+.notice-close { pointer-events: auto; }
+.detail-drawer .message-host { inset: auto 12px 78px; }
 .notice-card.error { --notice-color: #aa3b3b; --notice-tint: #fceeee; }
 .notice-icon, .notice-close {
   display: grid;

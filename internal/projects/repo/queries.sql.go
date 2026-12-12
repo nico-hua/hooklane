@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countProjects = `-- name: CountProjects :one
+SELECT count(*) FROM projects
+WHERE organisation_id = $1
+`
+
+func (q *Queries) CountProjects(ctx context.Context, organisationID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countProjects, organisationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (organisation_id, name)
 VALUES ($1, $2)

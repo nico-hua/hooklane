@@ -104,9 +104,10 @@ func (s *Service) save(ctx context.Context, sc scope, changes fields) (Endpoint,
 	return publicEndpoint(row), nil
 }
 
-// list 在同一只读快照中确认项目可见性并读取分页，空页始终返回空数组。
-func (s *Service) list(ctx context.Context, sc scope, limit int32, offset int64) ([]Endpoint, error) {
+// list 在同一只读快照中确认项目可见性并读取端点分页与总数，包含已停用端点。
+func (s *Service) list(ctx context.Context, sc scope, limit int32, offset int64) ([]Endpoint, int64, error) {
 	var rows []repo.Endpoint
+	var total int64
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	// 项目可见时才执行列表查询，保证空项目与不可见项目的响应不同。
 	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
@@ -116,20 +117,25 @@ func (s *Service) list(ctx context.Context, sc scope, limit int32, offset int64)
 		if err != nil {
 			return err
 		}
-		rows, err = repo.New(tx).ListEndpoints(ctx, repo.ListEndpointsParams{ProjectID: sc.projectID, PageLimit: limit, PageOffset: offset})
+		q := repo.New(tx)
+		total, err = q.CountEndpoints(ctx, sc.projectID)
+		if err != nil || offset >= total {
+			return err
+		}
+		rows, err = q.ListEndpoints(ctx, repo.ListEndpointsParams{ProjectID: sc.projectID, PageLimit: limit, PageOffset: offset})
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errNotFound
+		return nil, 0, errNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	items := make([]Endpoint, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, publicEndpoint(row))
 	}
-	return items, nil
+	return items, total, nil
 }
 
 // get 用一次查询同时验证端点、项目、组织及访问者的成员关系。

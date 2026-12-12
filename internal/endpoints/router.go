@@ -99,12 +99,12 @@ func (h handler) list(c *gin.Context) {
 		h.fail(c, errInput)
 		return
 	}
-	items, err := h.service.list(c.Request.Context(), sc, limit, offset)
+	items, total, err := h.service.list(c.Request.Context(), sc, limit, offset)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, items)
+	httpapi.WritePage(c, items, total)
 }
 
 // get 读取路径内指定的端点，归属不匹配与不存在的资源统一返回 404。
