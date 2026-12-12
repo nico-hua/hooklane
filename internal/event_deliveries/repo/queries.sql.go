@@ -302,3 +302,116 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 	)
 	return i, err
 }
+
+const lockExpiredDeliveries = `-- name: LockExpiredDeliveries :many
+WITH expired AS MATERIALIZED (
+    SELECT d.id, d.generation, d.lock_token, d.locked_until
+    FROM event_deliveries AS d
+    WHERE d.status = 'processing' AND d.lock_token IS NOT NULL
+      AND d.locked_until <= statement_timestamp()
+      -- 只预筛，不在这里锁 Outbox，避免缺少当前调度的历史异常行反复占满批次。
+      AND EXISTS (
+          SELECT 1 FROM outbox_events AS current_task
+          WHERE current_task.delivery_id = d.id AND current_task.generation = d.generation
+            AND current_task.status IN ('ready', 'leased', 'published')
+      )
+    ORDER BY d.locked_until, d.id
+    LIMIT $1::int
+    FOR UPDATE OF d SKIP LOCKED
+)
+SELECT e.id AS delivery_id, e.generation, e.lock_token, e.locked_until, o.id AS outbox_id
+FROM expired AS e
+JOIN outbox_events AS o ON o.delivery_id = e.id AND o.generation = e.generation
+WHERE o.status IN ('ready', 'leased', 'published')
+FOR UPDATE OF o SKIP LOCKED
+`
+
+type LockExpiredDeliveriesRow struct {
+	DeliveryID  pgtype.UUID
+	Generation  int32
+	LockToken   pgtype.UUID
+	LockedUntil pgtype.Timestamptz
+	OutboxID    pgtype.UUID
+}
+
+// 先按执行租约到期顺序锁投递，再锁同代 Outbox。两步都跳过竞争中的行。
+func (q *Queries) LockExpiredDeliveries(ctx context.Context, batchSize int32) ([]LockExpiredDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, lockExpiredDeliveries, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockExpiredDeliveriesRow
+	for rows.Next() {
+		var i LockExpiredDeliveriesRow
+		if err := rows.Scan(
+			&i.DeliveryID,
+			&i.Generation,
+			&i.LockToken,
+			&i.LockedUntil,
+			&i.OutboxID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPendingDelivery = `-- name: LockPendingDelivery :one
+SELECT id FROM event_deliveries
+WHERE id = $1 AND generation = $2 AND status = 'pending'
+FOR UPDATE SKIP LOCKED
+`
+
+type LockPendingDeliveryParams struct {
+	ID         pgtype.UUID
+	Generation int32
+}
+
+// 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。
+func (q *Queries) LockPendingDelivery(ctx context.Context, arg LockPendingDeliveryParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockPendingDelivery, arg.ID, arg.Generation)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const resetExpiredDeliveries = `-- name: ResetExpiredDeliveries :execrows
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    lock_token = NULL, locked_until = NULL, next_retry_at = NULL, updated_at = clock_timestamp()
+FROM (
+    SELECT unnest($1::uuid[]) AS id,
+           unnest($2::int[]) AS generation,
+           unnest($3::uuid[]) AS token,
+           unnest($4::timestamptz[]) AS deadline
+) AS old
+WHERE d.id = old.id AND d.status = 'processing' AND d.generation = old.generation
+  AND d.lock_token = old.token AND d.locked_until = old.deadline
+  AND d.locked_until <= clock_timestamp()
+`
+
+type ResetExpiredDeliveriesParams struct {
+	DeliveryIds []pgtype.UUID
+	Generations []int32
+	LockTokens  []pgtype.UUID
+	Deadlines   []pgtype.Timestamptz
+}
+
+// 仅回收锁定时看到的那份租约，不能覆盖续期或其他代次的执行权。
+func (q *Queries) ResetExpiredDeliveries(ctx context.Context, arg ResetExpiredDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetExpiredDeliveries,
+		arg.DeliveryIds,
+		arg.Generations,
+		arg.LockTokens,
+		arg.Deadlines,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

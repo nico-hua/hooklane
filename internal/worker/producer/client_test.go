@@ -8,6 +8,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/queue/inspection"
 )
 
 // TestTaskMatches 验证相同任务 ID 不能掩盖队列、类型或载荷冲突。
@@ -31,7 +32,7 @@ func TestTaskMatches(t *testing.T) {
 		{queue.QueueName, "a", queue.TaskType, `{`, false},
 	} {
 		info := &asynq.TaskInfo{Queue: tc.queue, ID: tc.id, Type: tc.kind, Payload: []byte(tc.payload)}
-		if matchesTask(task, info) != tc.match {
+		if inspection.Matches(task, info) != tc.match {
 			t.Errorf("任务核验结果不符，测试用例 %+v", tc)
 		}
 	}

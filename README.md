@@ -16,7 +16,7 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。
 
-**当前部署默认只发布任务。** Asynq 消费者和投递执行租约在隔离测试中验证。正式入口尚未提供 HTTP 执行器，投递保持 `pending`，不会访问目标 URL。已有卷请先[补齐 Outbox 和投递租约字段](docs/本地开发.md#初始化或升级数据库)，再更新服务。
+**当前部署默认只发布任务。** 正式入口尚未提供 HTTP 执行器，投递保持 `pending`，不会访问目标 URL。可单独启用[故障恢复](docs/本地开发.md#启用投递故障恢复)，核验并补发丢失或已归档的任务，为执行租约过期的投递创建新一代任务。已有卷请先[补齐投递租约和恢复索引](docs/本地开发.md#初始化或升级数据库)，再更新服务。
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
@@ -87,12 +87,14 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
 | `internal/event_deliveries/` | 批量保存投递、查询目标地址快照和原子领取执行租约 |
-| `cmd/worker/` | Worker 配置、生产者与消费者装配、优雅停机 |
+| `cmd/worker/` | Worker 配置、生产者、消费者与故障恢复组件的装配和优雅停机 |
 | `internal/common/envconfig/` | API 和 Worker 共用的数据库配置读取逻辑 |
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
 | `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
-| `internal/queue/` | 生产和消费共用的 Redis 配置、任务协议和队列重试上限 |
+| `internal/worker/recovery/` | 核验待投递任务的队列状态，恢复丢失的任务和过期的执行租约 |
+| `internal/queue/` | Worker 组件共用的 Redis 配置、任务协议和队列重试上限 |
+| `internal/queue/inspection/` | 生产者与故障恢复共用的 Asynq Inspector 超时控制和任务内容核验 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |

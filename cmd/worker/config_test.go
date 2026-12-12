@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nico-hua/hooklane/internal/worker/producer"
+	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
 
 // workerEnv 隔离宿主机环境变量，验证 Worker 仅凭数据库密码即可加载默认值。
@@ -17,6 +18,8 @@ func workerEnv(t *testing.T) {
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
+		"DELIVERY_RECOVERY_ENABLED", "DELIVERY_RECOVERY_INTERVAL",
+		"DELIVERY_RECOVERY_BATCH_SIZE", "DELIVERY_PENDING_TIMEOUT",
 	} {
 		t.Setenv(name, "")
 	}
@@ -43,6 +46,11 @@ func TestLoadConfig(t *testing.T) {
 	if !cfg.relayEnabled || cfg.consumerEnabled || cfg.concurrency != 10 ||
 		cfg.leaseDuration != 30*time.Second || cfg.taskTimeout != 15*time.Second {
 		t.Fatal("Worker 默认开关或消费配置错误")
+	}
+	if cfg.recoveryEnabled || cfg.recovery != (recovery.Config{
+		Interval: 10 * time.Second, BatchSize: 50, PendingTimeout: 5 * time.Minute,
+	}) {
+		t.Fatal("故障恢复默认开关或配置错误")
 	}
 
 	t.Setenv("POSTGRES_HOST", "postgres")
@@ -80,6 +88,25 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// TestRecoveryConfig 验证故障恢复可以独立配置，扫描批量和时间阈值不受发布参数影响。
+func TestRecoveryConfig(t *testing.T) {
+	workerEnv(t)
+	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
+	t.Setenv("DELIVERY_RECOVERY_ENABLED", "true")
+	t.Setenv("DELIVERY_RECOVERY_INTERVAL", "2s")
+	t.Setenv("DELIVERY_RECOVERY_BATCH_SIZE", "23")
+	t.Setenv("DELIVERY_PENDING_TIMEOUT", "15m")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.relayEnabled || cfg.consumerEnabled || !cfg.recoveryEnabled || cfg.recovery != (recovery.Config{
+		Interval: 2 * time.Second, BatchSize: 23, PendingTimeout: 15 * time.Minute,
+	}) {
+		t.Fatal("独立运行故障恢复的配置未生效")
+	}
+}
+
 // TestLoadConfigInvalid 验证非法格式、超时与租约不匹配均会阻止启动，错误不回显敏感配置。
 func TestLoadConfigInvalid(t *testing.T) {
 	workerEnv(t)
@@ -97,6 +124,10 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"DELIVERY_TASK_TIMEOUT", "secret"}, {"DELIVERY_TASK_TIMEOUT", "0s"},
 		{"DELIVERY_LEASE_DURATION", "secret"}, {"DELIVERY_LEASE_DURATION", "15s"},
 		{"DELIVERY_LEASE_DURATION", "19999ms"}, {"DELIVERY_LEASE_DURATION", "25h"},
+		{"DELIVERY_RECOVERY_ENABLED", "secret"},
+		{"DELIVERY_RECOVERY_INTERVAL", "secret"}, {"DELIVERY_RECOVERY_INTERVAL", "0s"},
+		{"DELIVERY_RECOVERY_BATCH_SIZE", "secret"}, {"DELIVERY_RECOVERY_BATCH_SIZE", "501"},
+		{"DELIVERY_PENDING_TIMEOUT", "secret"}, {"DELIVERY_PENDING_TIMEOUT", "-1s"},
 	} {
 		// 子测试结束时恢复环境，避免前一项错误掩盖下一项校验。
 		t.Run(tc.name, func(t *testing.T) {

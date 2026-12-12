@@ -1,4 +1,4 @@
-// Hooklane Worker 管理 Outbox Relay 和可选的投递消费者。
+// Hooklane Worker 按配置管理 Outbox Relay、投递消费者和故障恢复。
 package main
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
+	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
 
 // main 监听退出信号。正式投递执行器接入前，保持消费者关闭。
@@ -38,8 +39,8 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 	if err != nil {
 		return err
 	}
-	if !cfg.relayEnabled && !cfg.consumerEnabled {
-		return errors.New("Worker 至少需要启用 Relay 或消费者")
+	if !cfg.relayEnabled && !cfg.consumerEnabled && !cfg.recoveryEnabled {
+		return errors.New("Worker 至少需要启用 Relay、消费者或故障恢复中的一项")
 	}
 	if cfg.consumerEnabled && executor == nil {
 		return errors.New("尚未装配投递执行器，无法启用消费者")
@@ -64,6 +65,19 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 		if err != nil {
 			return err
 		}
+	}
+	var recoveryService *recovery.Recovery
+	if cfg.recoveryEnabled {
+		recoveryService, err = recovery.New(pool, cfg.redis, cfg.recovery, logger)
+		if err != nil {
+			return err
+		}
+		// 启动失败或扫描协程退出后，关闭故障恢复独立使用的 Redis 连接。
+		defer func() {
+			if closeErr := recoveryService.Close(); closeErr != nil {
+				err = errors.Join(err, errors.New("关闭故障恢复 Redis 客户端失败"))
+			}
+		}()
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -92,6 +106,13 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 		// Relay 自行响应退出信号并限时排空，与消费者的停机过程并行。
 		wg.Go(func() {
 			relay.Run(ctx)
+		})
+	}
+	if recoveryService != nil {
+		logger.Info("投递故障恢复启动", "interval", cfg.recovery.Interval, "batch_size", cfg.recovery.BatchSize, "pending_timeout", cfg.recovery.PendingTimeout)
+		// 与 Relay 共用进程退出信号，等待两条恢复流程结束后才能释放连接池。
+		wg.Go(func() {
+			recoveryService.Run(ctx)
 		})
 	}
 	<-ctx.Done()

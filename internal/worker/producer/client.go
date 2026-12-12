@@ -7,6 +7,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/queue/inspection"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -16,7 +17,6 @@ var ErrTaskConflict = errors.New("Asynq 任务 ID 已被其他任务占用")
 // Client 持有发布和冲突核验共用的 Redis 连接池，可供多个发布协程并发使用。
 type Client struct {
 	redis   *redis.Client
-	asynq   *asynq.Client
 	timeout time.Duration
 }
 
@@ -35,7 +35,7 @@ func NewClient(cfg queue.Config, timeout time.Duration) *Client {
 		WriteTimeout:          ioTimeout,
 		PoolTimeout:           ioTimeout,
 	})
-	return &Client{redis: rdb, asynq: asynq.NewClientFromRedisClient(rdb), timeout: timeout}
+	return &Client{redis: rdb, timeout: timeout}
 }
 
 // Close 在所有发布协程退出后由 Worker 调用。Asynq 借用连接池，不负责关闭它。
@@ -54,7 +54,9 @@ func (c *Client) Enqueue(ctx context.Context, task queue.Task) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.asynq.EnqueueContext(ctx, asynq.NewTask(queue.TaskType, payload),
+	// Asynq 会在客户端内缓存已登记的队列。复用连接池并为每次入队重新登记，避免 Redis 数据丢失后队列一直不可见。
+	client := asynq.NewClientFromRedisClient(c.redis)
+	_, err = client.EnqueueContext(ctx, asynq.NewTask(queue.TaskType, payload),
 		asynq.Queue(queue.QueueName), asynq.TaskID(task.OutboxID), asynq.MaxRetry(queue.MaxRetries))
 	if err == nil {
 		return nil
@@ -66,7 +68,7 @@ func (c *Client) Enqueue(ctx context.Context, task queue.Task) error {
 		return errors.New("Asynq 入队失败")
 	}
 
-	inspector := c.inspector(ctx)
+	inspector := inspection.New(ctx, c.redis)
 	info, err := inspector.GetTaskInfo(queue.QueueName, task.OutboxID)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -74,7 +76,7 @@ func (c *Client) Enqueue(ctx context.Context, task queue.Task) error {
 	if err != nil {
 		return errors.New("Asynq 任务冲突核验失败")
 	}
-	if !matchesTask(task, info) {
+	if !inspection.Matches(task, info) {
 		return ErrTaskConflict
 	}
 	switch info.State {
@@ -94,43 +96,4 @@ func (c *Client) Enqueue(ctx context.Context, task queue.Task) error {
 		return ErrTaskConflict
 	}
 	return ctx.Err()
-}
-
-// matchesTask 只接受队列、标识、类型和全部消息字段都一致的任务，允许 JSON 字段顺序不同。
-func matchesTask(task queue.Task, info *asynq.TaskInfo) bool {
-	if info == nil || info.Queue != queue.QueueName || info.ID != task.OutboxID || info.Type != queue.TaskType {
-		return false
-	}
-	existing, err := queue.DecodeTask(info.Payload)
-	return err == nil && existing == task
-}
-
-// inspector 给本次核验的客户端副本绑定截止时间，借用原有连接池且不影响其他发布。
-func (c *Client) inspector(ctx context.Context) *asynq.Inspector {
-	view := c.redis.WithTimeout(c.redis.Options().ReadTimeout)
-	view.AddHook(inspectionHook{ctx: ctx})
-	return asynq.NewInspectorFromRedisClient(view)
-}
-
-// inspectionHook 仅在一次同步核验期间有效，使 Inspector 的 Redis 命令与入队共用超时预算。
-type inspectionHook struct {
-	ctx context.Context
-}
-
-// ProcessHook 将发布上下文传递给 Inspector 发起的查询和脚本。
-func (h inspectionHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
-	// 用调用方的截止时间约束每条命令的连接获取与网络读写。
-	return func(_ context.Context, cmd redis.Cmder) error {
-		return next(h.ctx, cmd)
-	}
-}
-
-// DialHook 保留连接池的拨号行为，调用命令已携带发布上下文。
-func (inspectionHook) DialHook(next redis.DialHook) redis.DialHook {
-	return next
-}
-
-// ProcessPipelineHook 保留连接初始化时使用的管道操作。
-func (inspectionHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return next
 }

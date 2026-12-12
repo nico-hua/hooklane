@@ -69,8 +69,9 @@ type consumerFixture struct {
 	base      string
 }
 
-// TestConsumer 仅使用临时 PostgreSQL 和 Redis，依次验证真实的发布、消费、重试和排空流程。
-func TestConsumer(t *testing.T) {
+// newConsumerFixture 为消费和恢复测试创建隔离的数据库、队列和订阅，每次提交只生成一条投递。
+func newConsumerFixture(t *testing.T) consumerFixture {
+	t.Helper()
 	f := newOrgFixture(t)
 	admin := newRelayRedis(t)
 	cfg := queue.Config{Addr: admin.Options().Addr}
@@ -91,7 +92,12 @@ func TestConsumer(t *testing.T) {
 	owner, org, project := f.endpointProject(t.Context(), t, "consumer@example.com")
 	base := projectBase(org, project)
 	f.subscribedEndpoint(t.Context(), t, base, owner.token, newEndpoint, allEvents)
-	c := consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base}
+	return consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base}
+}
+
+// TestConsumer 仅使用临时 PostgreSQL 和 Redis，依次验证真实的发布、消费、重试和排空流程。
+func TestConsumer(t *testing.T) {
+	c := newConsumerFixture(t)
 	t.Run("beforeConfirmation", c.beforeConfirmation)
 	t.Run("concurrentRelay", c.concurrentRelay)
 	t.Run("futureGeneration", c.futureGeneration)

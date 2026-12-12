@@ -14,14 +14,17 @@ import (
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
+	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
 
 type config struct {
 	db              postgres.Config
 	redis           queue.Config
 	relay           producer.Config
+	recovery        recovery.Config
 	relayEnabled    bool
 	consumerEnabled bool
+	recoveryEnabled bool
 	concurrency     int
 	leaseDuration   time.Duration
 	taskTimeout     time.Duration
@@ -88,16 +91,44 @@ func loadConfig() (config, error) {
 	if err := consumer.ValidateConfig(concurrency, lease, timeout); err != nil {
 		return config{}, err
 	}
+	recoveryEnabled, err := strconv.ParseBool(envconfig.Or("DELIVERY_RECOVERY_ENABLED", "false"))
+	if err != nil {
+		return config{}, errors.New("DELIVERY_RECOVERY_ENABLED 必须是布尔值")
+	}
+	recoveryCfg, err := loadRecoveryConfig()
+	if err != nil {
+		return config{}, err
+	}
 	return config{
 		db:              db,
 		redis:           queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
 		relay:           relay,
+		recovery:        recoveryCfg,
 		relayEnabled:    relayEnabled,
 		consumerEnabled: consumerEnabled,
+		recoveryEnabled: recoveryEnabled,
 		concurrency:     concurrency,
 		leaseDuration:   lease,
 		taskTimeout:     timeout,
 	}, nil
+}
+
+// loadRecoveryConfig 解析扫描周期、批量与已发布任务的检查阈值，启动时统一校验取值范围。
+func loadRecoveryConfig() (recovery.Config, error) {
+	interval, err := time.ParseDuration(envconfig.Or("DELIVERY_RECOVERY_INTERVAL", "10s"))
+	if err != nil {
+		return recovery.Config{}, errors.New("DELIVERY_RECOVERY_INTERVAL 必须是有效时长")
+	}
+	batchSize, err := strconv.Atoi(envconfig.Or("DELIVERY_RECOVERY_BATCH_SIZE", "50"))
+	if err != nil {
+		return recovery.Config{}, errors.New("DELIVERY_RECOVERY_BATCH_SIZE 必须是整数")
+	}
+	pendingTimeout, err := time.ParseDuration(envconfig.Or("DELIVERY_PENDING_TIMEOUT", "5m"))
+	if err != nil {
+		return recovery.Config{}, errors.New("DELIVERY_PENDING_TIMEOUT 必须是有效时长")
+	}
+	cfg := recovery.Config{Interval: interval, BatchSize: batchSize, PendingTimeout: pendingTimeout}
+	return cfg, cfg.Validate()
 }
 
 // validRedisAddr 只校验地址格式，不解析 DNS，以便 Redis 暂时不可用时 Worker 仍可启动。

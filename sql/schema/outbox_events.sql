@@ -24,6 +24,9 @@ CREATE INDEX IF NOT EXISTS outbox_events_ready_idx
 CREATE INDEX IF NOT EXISTS outbox_events_leased_idx
     ON outbox_events (locked_until, id) WHERE status = 'leased';
 
+CREATE INDEX IF NOT EXISTS outbox_events_published_idx
+    ON outbox_events (published_at, id) WHERE status = 'published';
+
 -- 只补齐历史待投递记录的首代任务，重复执行时保留已有任务的发布进度。
 INSERT INTO outbox_events (delivery_id, generation)
 SELECT d.id, 1

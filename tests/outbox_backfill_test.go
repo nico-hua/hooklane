@@ -56,6 +56,15 @@ func (f orgFixture) outboxBackfill(t *testing.T) {
 	if err != nil || !preserved {
 		t.Fatalf("重复回填应只保留原待投递记录的已发布任务：%v", err)
 	}
+	var indexed bool
+	err = conn.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_indexes WHERE schemaname='outbox_history' AND tablename='outbox_events'
+		AND indexname='outbox_events_published_idx'
+		AND indexdef LIKE '%(published_at, id) WHERE %status%published%'
+	)`).Scan(&indexed)
+	if err != nil || !indexed {
+		t.Fatalf("重复升级应保留按发布时间和 ID 扫描的部分索引，错误 %v", err)
+	}
 	if _, err := conn.Exec(ctx, `INSERT INTO outbox_events(delivery_id, generation) VALUES ($1, 2)`, deliveryID); err != nil {
 		t.Fatalf("同一投递应允许其他调度代次：%v", err)
 	}

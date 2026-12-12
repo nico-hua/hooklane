@@ -20,6 +20,12 @@ type Querier interface {
 	ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]ListDeliveriesRow, error)
 	// 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
 	LockDelivery(ctx context.Context, arg LockDeliveryParams) (LockDeliveryRow, error)
+	// 先按执行租约到期顺序锁投递，再锁同代 Outbox。两步都跳过竞争中的行。
+	LockExpiredDeliveries(ctx context.Context, batchSize int32) ([]LockExpiredDeliveriesRow, error)
+	// 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。
+	LockPendingDelivery(ctx context.Context, arg LockPendingDeliveryParams) (pgtype.UUID, error)
+	// 仅回收锁定时看到的那份租约，不能覆盖续期或其他代次的执行权。
+	ResetExpiredDeliveries(ctx context.Context, arg ResetExpiredDeliveriesParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

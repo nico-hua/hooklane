@@ -22,7 +22,7 @@ func TestRunRequiresExecutor(t *testing.T) {
 	}
 }
 
-// TestRunRequiresComponent 防止两个后台组件都关闭时 Worker 无声空转。
+// TestRunRequiresComponent 防止所有后台组件都关闭时 Worker 无声空转。
 func TestRunRequiresComponent(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
@@ -31,5 +31,17 @@ func TestRunRequiresComponent(t *testing.T) {
 	err := run(ctx, slog.New(slog.DiscardHandler), nil)
 	if err == nil || !strings.Contains(err.Error(), "至少需要启用") {
 		t.Fatal("未拒绝没有启用任何后台组件的配置")
+	}
+}
+
+// TestRunRecoveryOnly 验证仅开启故障恢复时不需要执行器，启动阶段收到退出信号也能正常释放资源。
+func TestRunRecoveryOnly(t *testing.T) {
+	workerEnv(t)
+	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
+	t.Setenv("DELIVERY_RECOVERY_ENABLED", "true")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, slog.New(slog.DiscardHandler), nil); err != nil {
+		t.Fatal(err)
 	}
 }

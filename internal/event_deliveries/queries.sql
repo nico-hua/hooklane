@@ -36,6 +36,50 @@ WHERE d.id = sqlc.arg(delivery_id) AND d.status = 'pending' AND d.generation = s
   AND o.status IN ('leased', 'published')
 RETURNING d.*;
 
+-- name: LockPendingDelivery :one
+-- 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。
+SELECT id FROM event_deliveries
+WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND status = 'pending'
+FOR UPDATE SKIP LOCKED;
+
+-- name: LockExpiredDeliveries :many
+-- 先按执行租约到期顺序锁投递，再锁同代 Outbox。两步都跳过竞争中的行。
+WITH expired AS MATERIALIZED (
+    SELECT d.id, d.generation, d.lock_token, d.locked_until
+    FROM event_deliveries AS d
+    WHERE d.status = 'processing' AND d.lock_token IS NOT NULL
+      AND d.locked_until <= statement_timestamp()
+      -- 只预筛，不在这里锁 Outbox，避免缺少当前调度的历史异常行反复占满批次。
+      AND EXISTS (
+          SELECT 1 FROM outbox_events AS current_task
+          WHERE current_task.delivery_id = d.id AND current_task.generation = d.generation
+            AND current_task.status IN ('ready', 'leased', 'published')
+      )
+    ORDER BY d.locked_until, d.id
+    LIMIT sqlc.arg(batch_size)::int
+    FOR UPDATE OF d SKIP LOCKED
+)
+SELECT e.id AS delivery_id, e.generation, e.lock_token, e.locked_until, o.id AS outbox_id
+FROM expired AS e
+JOIN outbox_events AS o ON o.delivery_id = e.id AND o.generation = e.generation
+WHERE o.status IN ('ready', 'leased', 'published')
+FOR UPDATE OF o SKIP LOCKED;
+
+-- name: ResetExpiredDeliveries :execrows
+-- 仅回收锁定时看到的那份租约，不能覆盖续期或其他代次的执行权。
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    lock_token = NULL, locked_until = NULL, next_retry_at = NULL, updated_at = clock_timestamp()
+FROM (
+    SELECT unnest(sqlc.arg(delivery_ids)::uuid[]) AS id,
+           unnest(sqlc.arg(generations)::int[]) AS generation,
+           unnest(sqlc.arg(lock_tokens)::uuid[]) AS token,
+           unnest(sqlc.arg(deadlines)::timestamptz[]) AS deadline
+) AS old
+WHERE d.id = old.id AND d.status = 'processing' AND d.generation = old.generation
+  AND d.lock_token = old.token AND d.locked_until = old.deadline
+  AND d.locked_until <= clock_timestamp();
+
 -- name: GetVisibleEventID :one
 SELECT ev.id
 FROM events AS ev

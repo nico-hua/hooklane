@@ -76,6 +76,21 @@ func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsPa
 	return items, nil
 }
 
+const closeExpiredOutboxes = `-- name: CloseExpiredOutboxes :execrows
+UPDATE outbox_events
+SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
+WHERE id = ANY($1::uuid[]) AND status IN ('ready', 'leased', 'published')
+`
+
+// 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
+func (q *Queries) CloseExpiredOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, closeExpiredOutboxes, outboxIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createOutboxEvents = `-- name: CreateOutboxEvents :execrows
 INSERT INTO outbox_events (delivery_id)
 SELECT unnest($1::uuid[])
@@ -87,6 +102,106 @@ func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.U
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const createRecoveryOutboxes = `-- name: CreateRecoveryOutboxes :many
+INSERT INTO outbox_events (delivery_id, generation)
+SELECT id, generation FROM event_deliveries
+WHERE id = ANY($1::uuid[]) AND status = 'pending'
+RETURNING id, delivery_id, generation
+`
+
+type CreateRecoveryOutboxesRow struct {
+	ID         pgtype.UUID
+	DeliveryID pgtype.UUID
+	Generation int32
+}
+
+// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
+func (q *Queries) CreateRecoveryOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateRecoveryOutboxesRow, error) {
+	rows, err := q.db.Query(ctx, createRecoveryOutboxes, deliveryIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CreateRecoveryOutboxesRow
+	for rows.Next() {
+		var i CreateRecoveryOutboxesRow
+		if err := rows.Scan(&i.ID, &i.DeliveryID, &i.Generation); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingPublications = `-- name: ListPendingPublications :many
+WITH bounds AS (
+    SELECT COALESCE($4::timestamptz, statement_timestamp() - $5::interval)::timestamptz AS scan_cutoff
+)
+SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff
+FROM outbox_events AS o
+JOIN event_deliveries AS d ON d.id = o.delivery_id AND d.generation = o.generation
+CROSS JOIN bounds
+WHERE o.status = 'published' AND d.status = 'pending'
+  AND o.published_at < bounds.scan_cutoff
+  AND (o.published_at, o.id) > (COALESCE($1::timestamptz, '-infinity'::timestamptz), $2::uuid)
+ORDER BY o.published_at, o.id
+LIMIT $3::int
+`
+
+type ListPendingPublicationsParams struct {
+	AfterTime      pgtype.Timestamptz
+	AfterID        pgtype.UUID
+	BatchSize      int32
+	Cutoff         pgtype.Timestamptz
+	PendingTimeout pgtype.Interval
+}
+
+type ListPendingPublicationsRow struct {
+	ID              pgtype.UUID
+	DeliveryID      pgtype.UUID
+	Generation      int32
+	PublishedAt     pgtype.Timestamptz
+	PublishAttempts int32
+	ScanCutoff      pgtype.Timestamptz
+}
+
+// 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。
+func (q *Queries) ListPendingPublications(ctx context.Context, arg ListPendingPublicationsParams) ([]ListPendingPublicationsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingPublications,
+		arg.AfterTime,
+		arg.AfterID,
+		arg.BatchSize,
+		arg.Cutoff,
+		arg.PendingTimeout,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingPublicationsRow
+	for rows.Next() {
+		var i ListPendingPublicationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliveryID,
+			&i.Generation,
+			&i.PublishedAt,
+			&i.PublishAttempts,
+			&i.ScanCutoff,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markOutboxPublished = `-- name: MarkOutboxPublished :execrows
@@ -143,6 +258,38 @@ func (q *Queries) ReleaseOutboxEvent(ctx context.Context, arg ReleaseOutboxEvent
 		arg.LastError,
 		arg.ID,
 		arg.LockToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetPublishedOutbox = `-- name: ResetPublishedOutbox :execrows
+UPDATE outbox_events
+SET status = 'ready', available_at = clock_timestamp(), published_at = NULL,
+    locked_until = NULL, lock_token = NULL, updated_at = clock_timestamp()
+WHERE id = $1 AND delivery_id = $2
+  AND generation = $3 AND status = 'published'
+  AND published_at = $4 AND publish_attempts = $5
+`
+
+type ResetPublishedOutboxParams struct {
+	ID              pgtype.UUID
+	DeliveryID      pgtype.UUID
+	Generation      int32
+	PublishedAt     pgtype.Timestamptz
+	PublishAttempts int32
+}
+
+// 调用方已先锁定待投递行。用原发布时间和次数排除并发重新发布后的同代任务。
+func (q *Queries) ResetPublishedOutbox(ctx context.Context, arg ResetPublishedOutboxParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetPublishedOutbox,
+		arg.ID,
+		arg.DeliveryID,
+		arg.Generation,
+		arg.PublishedAt,
+		arg.PublishAttempts,
 	)
 	if err != nil {
 		return 0, err

@@ -52,3 +52,40 @@ SET status = 'ready', available_at = clock_timestamp() + sqlc.arg(retry_delay)::
     updated_at = clock_timestamp()
 FROM owned
 WHERE o.id = owned.id AND owned.locked_until > clock_timestamp();
+
+-- name: ListPendingPublications :many
+-- 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。
+WITH bounds AS (
+    SELECT COALESCE(sqlc.narg(cutoff)::timestamptz, statement_timestamp() - sqlc.arg(pending_timeout)::interval)::timestamptz AS scan_cutoff
+)
+SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff
+FROM outbox_events AS o
+JOIN event_deliveries AS d ON d.id = o.delivery_id AND d.generation = o.generation
+CROSS JOIN bounds
+WHERE o.status = 'published' AND d.status = 'pending'
+  AND o.published_at < bounds.scan_cutoff
+  AND (o.published_at, o.id) > (COALESCE(sqlc.narg(after_time)::timestamptz, '-infinity'::timestamptz), sqlc.arg(after_id)::uuid)
+ORDER BY o.published_at, o.id
+LIMIT sqlc.arg(batch_size)::int;
+
+-- name: ResetPublishedOutbox :execrows
+-- 调用方已先锁定待投递行。用原发布时间和次数排除并发重新发布后的同代任务。
+UPDATE outbox_events
+SET status = 'ready', available_at = clock_timestamp(), published_at = NULL,
+    locked_until = NULL, lock_token = NULL, updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id) AND delivery_id = sqlc.arg(delivery_id)
+  AND generation = sqlc.arg(generation) AND status = 'published'
+  AND published_at = sqlc.arg(published_at) AND publish_attempts = sqlc.arg(publish_attempts);
+
+-- name: CloseExpiredOutboxes :execrows
+-- 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
+UPDATE outbox_events
+SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
+WHERE id = ANY(sqlc.arg(outbox_ids)::uuid[]) AND status IN ('ready', 'leased', 'published');
+
+-- name: CreateRecoveryOutboxes :many
+-- 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
+INSERT INTO outbox_events (delivery_id, generation)
+SELECT id, generation FROM event_deliveries
+WHERE id = ANY(sqlc.arg(delivery_ids)::uuid[]) AND status = 'pending'
+RETURNING id, delivery_id, generation;
