@@ -87,10 +87,12 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
 | `internal/event_deliveries/` | 批量保存投递、查询目标地址快照和原子领取执行租约 |
-| `cmd/worker/`、`internal/common/envconfig/` | Worker 启动入口和两个进程共享的数据库配置 |
-| `internal/outbox/` | 在事件事务内创建任务，Relay 独立领取、发布和确认 |
-| `internal/queue/` | Asynq 消息格式、入队、消费服务和任务路由 |
-| `internal/worker/` | 校验投递消息、申请执行租约并移交执行器 |
+| `cmd/worker/` | Worker 配置、生产者与消费者装配、优雅停机 |
+| `internal/common/envconfig/` | API 和 Worker 共用的数据库配置读取逻辑 |
+| `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
+| `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
+| `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
+| `internal/queue/` | 生产和消费共用的 Redis 配置、任务协议和队列重试上限 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |

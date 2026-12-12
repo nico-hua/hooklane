@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
 
 // gatedPublisher 让测试在发布期间控制批次推进，便于从独立连接核对实际已提交的租约。
@@ -47,8 +47,8 @@ func TestRelayDrain(t *testing.T) {
 	}
 	eventResponse(t, f.withIdempotencyKey("drain").call(ctx, "POST", base+"/events", owner.token, paidEvent), 202)
 	gate := gatedPublisher{started: make(chan queue.Task), resume: make(chan struct{})}
-	cfg := outbox.Config{BatchSize: 50, PublishConcurrency: 2, PublishTimeout: 15 * time.Second, LeaseDuration: time.Minute, PollInterval: time.Second}
-	relay, err := outbox.NewRelay(f.pool, gate, cfg, slog.New(slog.DiscardHandler))
+	cfg := producer.Config{BatchSize: 50, PublishConcurrency: 2, PublishTimeout: 15 * time.Second, LeaseDuration: time.Minute, PollInterval: time.Second}
+	relay, err := producer.NewRelay(f.pool, gate, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,9 @@
-// Package queue 负责投递任务的发布与消费，消息中仅携带调度标识。
+// Package queue 定义生产者和消费者共用的 Redis 配置与投递任务协议。
 package queue
 
 import (
 	"encoding/json/v2"
-
-	"github.com/hibiken/asynq"
+	"errors"
 )
 
 // QueueName 是投递任务使用的 Asynq 队列。
@@ -13,8 +12,8 @@ const QueueName = "delivery"
 // TaskType 标识投递任务及消息格式版本。
 const TaskType = "delivery:send:v1"
 
-// maxRetries 仅限制领取前基础设施故障的队列重试，不代表 HTTP 投递次数。
-const maxRetries = 3
+// MaxRetries 限制领取执行权前的队列重试次数，入队和消费使用同一上限。
+const MaxRetries = 3
 
 // Task 标识一次投递调度，业务数据留在 PostgreSQL。
 type Task struct {
@@ -23,11 +22,21 @@ type Task struct {
 	Generation int32  `json:"generation"`
 }
 
-// matches 只接受队列、标识、类型和全部消息字段都一致的任务，允许 JSON 字段顺序不同。
-func (t Task) matches(info *asynq.TaskInfo) bool {
-	if info == nil || info.Queue != QueueName || info.ID != t.OutboxID || info.Type != TaskType {
-		return false
+// Encode 在入队前检查调度标识和代次，消息只包含定位投递所需的三个字段。
+func (t Task) Encode() ([]byte, error) {
+	if t.OutboxID == "" || t.DeliveryID == "" || t.Generation < 1 {
+		return nil, errors.New("投递任务标识或代次无效")
 	}
-	var existing Task
-	return json.Unmarshal(info.Payload, &existing, json.RejectUnknownMembers(true)) == nil && existing == t
+	payload, err := json.Marshal(t)
+	if err != nil {
+		return nil, errors.New("投递任务编码失败")
+	}
+	return payload, nil
+}
+
+// DecodeTask 为冲突核验和消费统一严格的 JSON 解码规则，标识与数据库关联由调用方核实。
+func DecodeTask(payload []byte) (Task, error) {
+	var task Task
+	err := json.Unmarshal(payload, &task, json.RejectUnknownMembers(true))
+	return task, err
 }

@@ -1,4 +1,4 @@
-package queue
+package consumer
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/nico-hua/hooklane/internal/queue"
 )
 
 // Server 由 Worker 持有。Asynq 管理消费并发和独立的 Redis 连接池。
@@ -19,17 +20,17 @@ type Server struct {
 }
 
 // NewServer 只订阅投递队列，不启动消费。执行器和业务超时由传入的 Handler 管理。
-func NewServer(cfg Config, concurrency int, timeout time.Duration, handler asynq.Handler) (*Server, error) {
+func NewServer(cfg queue.Config, concurrency int, timeout time.Duration, handler asynq.Handler) (*Server, error) {
 	if handler == nil || concurrency < 1 || timeout <= 0 {
 		return nil, errors.New("缺少投递处理器或消费者参数无效")
 	}
 	mux := asynq.NewServeMux()
-	mux.Handle(TaskType, handler)
+	mux.Handle(queue.TaskType, handler)
 	server := asynq.NewServer(asynq.RedisClientOpt{
 		Addr: cfg.Addr, Password: cfg.Password, DB: cfg.DB,
 		DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
 	}, asynq.Config{
-		Queues:                   map[string]int{QueueName: 1},
+		Queues:                   map[string]int{queue.QueueName: 1},
 		Concurrency:              concurrency,
 		ShutdownTimeout:          timeout + time.Second,
 		DelayedTaskCheckInterval: time.Second,
@@ -41,7 +42,7 @@ func NewServer(cfg Config, concurrency int, timeout time.Duration, handler asynq
 
 // retryDelay 对领取前故障逐次退避。旧队列任务的重试计数也可能超过当前上限。
 func retryDelay(n int, _ error, _ *asynq.Task) time.Duration {
-	return time.Second << min(n, maxRetries)
+	return time.Second << min(n, queue.MaxRetries)
 }
 
 // Start 异步启动调度，由调用方负责停止领取和关闭服务。
@@ -56,11 +57,11 @@ func (s *Server) dispatch(ctx context.Context, task *asynq.Task) error {
 	if s.closed {
 		return context.Canceled
 	}
-	if task.Type() != TaskType {
+	if task.Type() != queue.TaskType {
 		return fmt.Errorf("未知投递任务类型: %w", asynq.SkipRetry)
 	}
 	err := s.mux.ProcessTask(ctx, task)
-	if retries, ok := asynq.GetRetryCount(ctx); err != nil && ok && retries >= maxRetries {
+	if retries, ok := asynq.GetRetryCount(ctx); err != nil && ok && retries >= queue.MaxRetries {
 		return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
 	}
 	return err

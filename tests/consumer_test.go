@@ -16,10 +16,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
-	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
-	"github.com/nico-hua/hooklane/internal/worker"
+	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
 
 // consumerProbe 在执行边界暂停任务，让测试从另一个连接观察已提交的租约，不发送 HTTP 请求。
@@ -62,9 +62,9 @@ func (p *consumerProbe) next(ctx context.Context, t *testing.T) eventdeliveries.
 type consumerFixture struct {
 	orgFixture
 	cfg       queue.Config
-	client    *queue.Client
+	client    *producer.Client
 	inspector *asynq.Inspector
-	relay     *outbox.Relay
+	relay     *producer.Relay
 	owner     orgAccount
 	base      string
 }
@@ -74,14 +74,14 @@ func TestConsumer(t *testing.T) {
 	f := newOrgFixture(t)
 	admin := newRelayRedis(t)
 	cfg := queue.Config{Addr: admin.Options().Addr}
-	client := queue.NewClient(cfg, 3*time.Second)
+	client := producer.NewClient(cfg, 3*time.Second)
 	// 所有子测试的消费者先退出，再释放共用的发布客户端和容器。
 	t.Cleanup(func() {
 		if err := client.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	relay, err := outbox.NewRelay(f.pool, client, outbox.Config{
+	relay, err := producer.NewRelay(f.pool, client, producer.Config{
 		BatchSize: 3, PublishConcurrency: 3, PollInterval: time.Second,
 		LeaseDuration: 30 * time.Second, PublishTimeout: 3 * time.Second,
 	}, slog.New(slog.DiscardHandler))
@@ -105,14 +105,14 @@ func TestConsumer(t *testing.T) {
 }
 
 // startConsumer 通过正式 ServeMux 装配测试执行器，失败退出时先放行执行器再关闭消费者。
-func (c consumerFixture) startConsumer(t *testing.T, pool *pgxpool.Pool, timeout time.Duration) (*queue.Server, *consumerProbe, func()) {
+func (c consumerFixture) startConsumer(t *testing.T, pool *pgxpool.Pool, timeout time.Duration) (*consumer.Server, *consumerProbe, func()) {
 	t.Helper()
 	probe := &consumerProbe{started: make(chan eventdeliveries.Lease, 3), resume: make(chan struct{})}
-	handler, err := worker.NewHandler(eventdeliveries.NewService(pool), probe, 30*time.Second, timeout, slog.New(slog.DiscardHandler))
+	handler, err := consumer.NewHandler(eventdeliveries.NewService(pool), probe, 30*time.Second, timeout, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := queue.NewServer(c.cfg, 2, timeout, handler)
+	server, err := consumer.NewServer(c.cfg, 2, timeout, handler)
 	if err != nil {
 		t.Fatal(err)
 	}

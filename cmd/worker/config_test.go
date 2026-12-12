@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nico-hua/hooklane/internal/outbox"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
 
 // workerEnv 隔离宿主机环境变量，验证 Worker 仅凭数据库密码即可加载默认值。
@@ -34,7 +34,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.redis.Addr != "localhost:6379" || cfg.redis.DB != 0 || cfg.redis.Password != "" {
 		t.Fatal("数据库或队列默认配置错误")
 	}
-	if cfg.relay != (outbox.Config{
+	if cfg.relay != (producer.Config{
 		PollInterval: time.Second, BatchSize: 50, LeaseDuration: 30 * time.Second,
 		PublishConcurrency: 5, PublishTimeout: 3 * time.Second,
 	}) {
@@ -68,7 +68,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.redis.Addr != "redis:6379" || cfg.redis.DB != 2 || cfg.redis.Password != " test-only " {
 		t.Fatal("数据库或队列配置未生效")
 	}
-	if cfg.relay != (outbox.Config{
+	if cfg.relay != (producer.Config{
 		PollInterval: 500 * time.Millisecond, BatchSize: 10, LeaseDuration: 10 * time.Second,
 		PublishConcurrency: 2, PublishTimeout: time.Second,
 	}) {

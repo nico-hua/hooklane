@@ -11,15 +11,15 @@ import (
 
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
-	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
-	"github.com/nico-hua/hooklane/internal/worker"
+	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
 
 type config struct {
 	db              postgres.Config
 	redis           queue.Config
-	relay           outbox.Config
+	relay           producer.Config
 	relayEnabled    bool
 	consumerEnabled bool
 	concurrency     int
@@ -41,7 +41,7 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("REDIS_DB 必须是非负整数")
 	}
-	var relay outbox.Config
+	var relay producer.Config
 	relay.PollInterval, err = time.ParseDuration(envconfig.Or("OUTBOX_POLL_INTERVAL", "1s"))
 	if err != nil {
 		return config{}, errors.New("OUTBOX_POLL_INTERVAL 必须是有效时长")
@@ -85,7 +85,7 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("DELIVERY_TASK_TIMEOUT 必须是有效时长")
 	}
-	if err := worker.ValidateConfig(concurrency, lease, timeout); err != nil {
+	if err := consumer.ValidateConfig(concurrency, lease, timeout); err != nil {
 		return config{}, err
 	}
 	return config{

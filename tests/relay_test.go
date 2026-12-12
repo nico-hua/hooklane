@@ -13,8 +13,8 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
-	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/redis/go-redis/v9"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -57,18 +57,18 @@ func TestRelayPublication(t *testing.T) {
 	inspector := asynq.NewInspectorFromRedisClient(admin)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cfg := outbox.Config{
+	cfg := producer.Config{
 		PollInterval: time.Second, BatchSize: 3, PublishConcurrency: 3,
 		LeaseDuration: 30 * time.Second, PublishTimeout: 3 * time.Second,
 	}
-	client := queue.NewClient(queue.Config{Addr: admin.Options().Addr}, cfg.PublishTimeout)
+	client := producer.NewClient(queue.Config{Addr: admin.Options().Addr}, cfg.PublishTimeout)
 	// 发布客户端独立于管理连接，由测试在 Redis 容器销毁前关闭。
 	t.Cleanup(func() {
 		if err := client.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	relay, err := outbox.NewRelay(f.pool, client, cfg, slog.New(slog.DiscardHandler))
+	relay, err := producer.NewRelay(f.pool, client, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestRelayPublication(t *testing.T) {
 	}
 	task := f.verifyRelayTasks(ctx, t, inspector, 6)
 	task.Generation++
-	if err := client.Enqueue(ctx, task); !errors.Is(err, queue.ErrTaskConflict) {
+	if err := client.Enqueue(ctx, task); !errors.Is(err, producer.ErrTaskConflict) {
 		t.Fatalf("同一任务 ID 对应不同调度代次时应报告冲突，实际 %v", err)
 	}
 }

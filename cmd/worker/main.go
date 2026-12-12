@@ -13,9 +13,8 @@ import (
 
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
-	"github.com/nico-hua/hooklane/internal/outbox"
-	"github.com/nico-hua/hooklane/internal/queue"
-	"github.com/nico-hua/hooklane/internal/worker"
+	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
 
 // main 监听退出信号。正式投递执行器接入前，保持消费者关闭。
@@ -34,7 +33,7 @@ func main() {
 }
 
 // run 按启用的组件装配依赖，启动失败或在途任务全部退出后释放连接池。
-func run(ctx context.Context, logger *slog.Logger, executor worker.Executor) (err error) {
+func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (err error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -52,16 +51,16 @@ func run(ctx context.Context, logger *slog.Logger, executor worker.Executor) (er
 	}
 	defer pool.Close()
 
-	var relay *outbox.Relay
+	var relay *producer.Relay
 	if cfg.relayEnabled {
-		client := queue.NewClient(cfg.redis, cfg.relay.PublishTimeout)
+		client := producer.NewClient(cfg.redis, cfg.relay.PublishTimeout)
 		// 保留启动错误，同时避免将客户端关闭错误中的连接参数写入日志。
 		defer func() {
 			if closeErr := client.Close(); closeErr != nil {
 				err = errors.Join(err, errors.New("关闭 Asynq 客户端失败"))
 			}
 		}()
-		relay, err = outbox.NewRelay(pool, client, cfg.relay, logger)
+		relay, err = producer.NewRelay(pool, client, cfg.relay, logger)
 		if err != nil {
 			return err
 		}
@@ -70,18 +69,18 @@ func run(ctx context.Context, logger *slog.Logger, executor worker.Executor) (er
 		return nil
 	}
 
-	var consumer *queue.Server
+	var server *consumer.Server
 	if cfg.consumerEnabled {
-		handler, err := worker.NewHandler(eventdeliveries.NewService(pool), executor, cfg.leaseDuration, cfg.taskTimeout, logger)
+		handler, err := consumer.NewHandler(eventdeliveries.NewService(pool), executor, cfg.leaseDuration, cfg.taskTimeout, logger)
 		if err != nil {
 			return err
 		}
-		consumer, err = queue.NewServer(cfg.redis, cfg.concurrency, cfg.taskTimeout, handler)
+		server, err = consumer.NewServer(cfg.redis, cfg.concurrency, cfg.taskTimeout, handler)
 		if err != nil {
 			return err
 		}
-		if err := consumer.Start(); err != nil {
-			consumer.Shutdown()
+		if err := server.Start(); err != nil {
+			server.Shutdown()
 			return err
 		}
 		logger.Info("投递消费者已启动", "concurrency", cfg.concurrency)
@@ -96,9 +95,9 @@ func run(ctx context.Context, logger *slog.Logger, executor worker.Executor) (er
 		})
 	}
 	<-ctx.Done()
-	if consumer != nil {
-		consumer.Stop()
-		consumer.Shutdown()
+	if server != nil {
+		server.Stop()
+		server.Shutdown()
 	}
 	wg.Wait()
 	return nil

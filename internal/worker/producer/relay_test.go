@@ -1,4 +1,4 @@
-package outbox
+package producer
 
 import (
 	"context"
@@ -6,8 +6,6 @@ import (
 	"math"
 	"testing"
 	"time"
-
-	"github.com/nico-hua/hooklane/internal/queue"
 )
 
 // TestRelayConfig 检查生效的调度上限及发布和回写之间的时间预算。
@@ -58,7 +56,7 @@ func TestFailureReason(t *testing.T) {
 		errors.New("redis://secret@host"): "enqueue_failed",
 		context.DeadlineExceeded:          "enqueue_timeout",
 		context.Canceled:                  "enqueue_canceled",
-		queue.ErrTaskConflict:             "task_id_conflict",
+		ErrTaskConflict:                   "task_id_conflict",
 	} {
 		if got := failureReason(err); got != want {
 			t.Errorf("错误分类应为 %q，得到 %q", want, got)

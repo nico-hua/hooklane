@@ -1,4 +1,5 @@
-package outbox
+// Package producer 负责轮询 Outbox、并发发布投递任务并回写发布结果。
+package producer
 
 import (
 	"context"
@@ -213,7 +214,7 @@ func failureReason(err error) string {
 		return "enqueue_timeout"
 	case errors.Is(err, context.Canceled):
 		return "enqueue_canceled"
-	case errors.Is(err, queue.ErrTaskConflict):
+	case errors.Is(err, ErrTaskConflict):
 		return "task_id_conflict"
 	default:
 		return "enqueue_failed"

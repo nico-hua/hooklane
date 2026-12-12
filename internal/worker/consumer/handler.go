@@ -1,9 +1,8 @@
-// Package worker 协调投递任务的校验、执行权领取和执行器交接。
-package worker
+// Package consumer 负责 Asynq 消费、投递任务校验、执行权领取和执行器交接。
+package consumer
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,10 +70,11 @@ func parseID(raw string) (pgtype.UUID, bool) {
 // parseTask 在访问数据库前检查消息与 Asynq 任务标识，不将不可信载荷写入日志或重试错误。
 func parseTask(task *asynq.Task, taskID string) (pgtype.UUID, pgtype.UUID, int32, error) {
 	invalid := fmt.Errorf("投递消息无效: %w", asynq.SkipRetry)
-	var message queue.Task
-	if task == nil || task.Type() != queue.TaskType ||
-		json.Unmarshal(task.Payload(), &message, json.RejectUnknownMembers(true)) != nil ||
-		message.Generation < 1 || taskID != message.OutboxID {
+	if task == nil || task.Type() != queue.TaskType {
+		return pgtype.UUID{}, pgtype.UUID{}, 0, invalid
+	}
+	message, err := queue.DecodeTask(task.Payload())
+	if err != nil || message.Generation < 1 || taskID != message.OutboxID {
 		return pgtype.UUID{}, pgtype.UUID{}, 0, invalid
 	}
 	outboxID, ok := parseID(message.OutboxID)
