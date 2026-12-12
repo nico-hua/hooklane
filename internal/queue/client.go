@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -66,7 +65,7 @@ func (c *Client) Enqueue(ctx context.Context, task Task) error {
 		return errors.New("投递任务编码失败")
 	}
 	_, err = c.asynq.EnqueueContext(ctx, asynq.NewTask(TaskType, payload),
-		asynq.Queue(QueueName), asynq.TaskID(task.OutboxID))
+		asynq.Queue(QueueName), asynq.TaskID(task.OutboxID), asynq.MaxRetry(maxRetries))
 	if err == nil {
 		return nil
 	}
@@ -77,7 +76,8 @@ func (c *Client) Enqueue(ctx context.Context, task Task) error {
 		return errors.New("Asynq 入队失败")
 	}
 
-	info, err := c.inspector(ctx).GetTaskInfo(QueueName, task.OutboxID)
+	inspector := c.inspector(ctx)
+	info, err := inspector.GetTaskInfo(QueueName, task.OutboxID)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -87,37 +87,23 @@ func (c *Client) Enqueue(ctx context.Context, task Task) error {
 	if !task.matches(info) {
 		return ErrTaskConflict
 	}
-	return nil
-}
-
-// Inspect 只读抽查队列，限制条数且不记录原始载荷。尚未首次发布时队列可能不存在。
-func (c *Client) Inspect(ctx context.Context, logger *slog.Logger) error {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	inspector := c.inspector(ctx)
-	items, err := inspector.ListPendingTasks(QueueName, asynq.PageSize(5))
-	if errors.Is(err, asynq.ErrQueueNotFound) {
-		logger.Info("队列尚未创建", "queue", QueueName, "pending", 0)
-		return nil
-	}
-	if err != nil {
-		return errors.New("读取 Asynq 任务失败")
-	}
-	info, err := inspector.GetQueueInfo(QueueName)
-	if err != nil {
-		return errors.New("读取 Asynq 队列信息失败")
-	}
-	logger.Info("队列概况", "queue", QueueName, "pending", info.Pending)
-	for _, item := range items {
-		var task Task
-		if json.Unmarshal(item.Payload, &task, json.RejectUnknownMembers(true)) != nil ||
-			item.Type != TaskType || task.OutboxID != item.ID || task.Generation < 1 {
-			return errors.New("发现非预期的投递任务")
+	switch info.State {
+	case asynq.TaskStateArchived:
+		// 上次入队结果不确定，任务可能在 Outbox 退回 ready 期间耗尽重试。
+		// Relay 重新领取并核实同一代次后，必须让它真正回到待消费队列。
+		if err := inspector.RunTask(QueueName, task.OutboxID); err != nil {
+			return errors.New("恢复已归档的投递任务失败")
 		}
-		logger.Info("待处理任务", "type", item.Type, "task_id", item.ID, "outbox_id", task.OutboxID,
-			"delivery_id", task.DeliveryID, "generation", task.Generation)
+	case asynq.TaskStateActive:
+		// 最后一次尝试可能刚读到 ready、即将归档。让 Relay 稍后核实最终状态。
+		if info.Retried >= min(info.MaxRetry, maxRetries) {
+			return errors.New("投递任务最后一次尝试尚未结束")
+		}
+	case asynq.TaskStatePending, asynq.TaskStateRetry, asynq.TaskStateScheduled:
+	default:
+		return ErrTaskConflict
 	}
-	return nil
+	return ctx.Err()
 }
 
 // inspector 给本次核验的客户端副本绑定截止时间，借用原有连接池且不影响其他发布。

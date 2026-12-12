@@ -11,6 +11,52 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimDelivery = `-- name: ClaimDelivery :one
+UPDATE event_deliveries AS d
+SET status = 'processing', lock_token = gen_random_uuid(),
+    locked_until = clock_timestamp() + $1::interval,
+    updated_at = clock_timestamp()
+FROM outbox_events AS o
+WHERE d.id = $2 AND d.status = 'pending' AND d.generation = $3
+  AND (d.locked_until IS NULL OR d.locked_until <= clock_timestamp())
+  AND o.id = $4 AND o.delivery_id = d.id AND o.generation = d.generation
+  AND o.status IN ('leased', 'published')
+RETURNING d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at
+`
+
+type ClaimDeliveryParams struct {
+	LeaseDuration pgtype.Interval
+	DeliveryID    pgtype.UUID
+	Generation    int32
+	OutboxID      pgtype.UUID
+}
+
+// 仅消费当前代次。Relay 完成入队但尚未确认时，允许领取并保留独立的 Outbox 发布租约。
+func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (EventDelivery, error) {
+	row := q.db.QueryRow(ctx, claimDelivery,
+		arg.LeaseDuration,
+		arg.DeliveryID,
+		arg.Generation,
+		arg.OutboxID,
+	)
+	var i EventDelivery
+	err := row.Scan(
+		&i.ID,
+		&i.EventID,
+		&i.EndpointID,
+		&i.SubscriptionID,
+		&i.TargetUrl,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Generation,
+		&i.LockToken,
+		&i.LockedUntil,
+		&i.NextRetryAt,
+	)
+	return i, err
+}
+
 const countDeliveries = `-- name: CountDeliveries :one
 SELECT count(*)
 FROM event_deliveries AS d
@@ -73,7 +119,7 @@ func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesPara
 }
 
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN projects AS p ON p.id = ev.project_id
@@ -113,6 +159,10 @@ func (q *Queries) GetVisibleDelivery(ctx context.Context, arg GetVisibleDelivery
 		&i.EventDelivery.Status,
 		&i.EventDelivery.CreatedAt,
 		&i.EventDelivery.UpdatedAt,
+		&i.EventDelivery.Generation,
+		&i.EventDelivery.LockToken,
+		&i.EventDelivery.LockedUntil,
+		&i.EventDelivery.NextRetryAt,
 		&i.EndpointName,
 	)
 	return i, err
@@ -147,7 +197,7 @@ func (q *Queries) GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDPa
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN endpoints AS ep ON ep.id = d.endpoint_id
 JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
@@ -191,6 +241,10 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.EventDelivery.Status,
 			&i.EventDelivery.CreatedAt,
 			&i.EventDelivery.UpdatedAt,
+			&i.EventDelivery.Generation,
+			&i.EventDelivery.LockToken,
+			&i.EventDelivery.LockedUntil,
+			&i.EventDelivery.NextRetryAt,
 			&i.EndpointName,
 		); err != nil {
 			return nil, err
@@ -201,4 +255,50 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDelivery = `-- name: LockDelivery :one
+WITH locked AS MATERIALIZED (
+    SELECT d.status, d.generation, d.lock_token, d.locked_until,
+           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name
+    FROM event_deliveries AS d
+    JOIN outbox_events AS o ON o.delivery_id = d.id
+    JOIN events AS ev ON ev.id = d.event_id
+    JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+    JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+    WHERE d.id = $1 AND o.id = $2
+    FOR UPDATE OF d FOR SHARE OF o
+)
+SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+       (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
+FROM locked
+`
+
+type LockDeliveryParams struct {
+	DeliveryID pgtype.UUID
+	OutboxID   pgtype.UUID
+}
+
+type LockDeliveryRow struct {
+	Status           string
+	Generation       int32
+	OutboxStatus     string
+	OutboxGeneration int32
+	EndpointName     string
+	LeaseActive      bool
+}
+
+// 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
+func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (LockDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, lockDelivery, arg.DeliveryID, arg.OutboxID)
+	var i LockDeliveryRow
+	err := row.Scan(
+		&i.Status,
+		&i.Generation,
+		&i.OutboxStatus,
+		&i.OutboxGeneration,
+		&i.EndpointName,
+		&i.LeaseActive,
+	)
+	return i, err
 }

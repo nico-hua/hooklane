@@ -15,13 +15,15 @@ func workerEnv(t *testing.T) {
 		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
+		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
+		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
 	} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("POSTGRES_PASSWORD", "test-only")
 }
 
-// TestLoadConfig 验证默认配置、容器主机名及显式覆盖的 Redis 和 Relay 参数。
+// TestLoadConfig 验证 Worker 默认只发布，并且消费参数可独立于发布参数设置。
 func TestLoadConfig(t *testing.T) {
 	workerEnv(t)
 	cfg, err := loadConfig()
@@ -38,6 +40,10 @@ func TestLoadConfig(t *testing.T) {
 	}) {
 		t.Fatal("Relay 默认配置错误")
 	}
+	if !cfg.relayEnabled || cfg.consumerEnabled || cfg.concurrency != 10 ||
+		cfg.leaseDuration != 30*time.Second || cfg.taskTimeout != 15*time.Second {
+		t.Fatal("Worker 默认开关或消费配置错误")
+	}
 
 	t.Setenv("POSTGRES_HOST", "postgres")
 	t.Setenv("POSTGRES_PORT", "5433")
@@ -49,6 +55,11 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("OUTBOX_LEASE_DURATION", "10s")
 	t.Setenv("OUTBOX_PUBLISH_CONCURRENCY", "2")
 	t.Setenv("OUTBOX_PUBLISH_TIMEOUT", "1s")
+	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
+	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+	t.Setenv("WORKER_CONCURRENCY", "7")
+	t.Setenv("DELIVERY_LEASE_DURATION", "16s")
+	t.Setenv("DELIVERY_TASK_TIMEOUT", "11s")
 	cfg, err = loadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +73,10 @@ func TestLoadConfig(t *testing.T) {
 		PublishConcurrency: 2, PublishTimeout: time.Second,
 	}) {
 		t.Fatal("Relay 配置未生效")
+	}
+	if cfg.relayEnabled || !cfg.consumerEnabled || cfg.concurrency != 7 ||
+		cfg.leaseDuration != 16*time.Second || cfg.taskTimeout != 11*time.Second {
+		t.Fatal("消费者独立运行配置未生效")
 	}
 }
 
@@ -77,6 +92,11 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"OUTBOX_POLL_INTERVAL", "secret"}, {"OUTBOX_BATCH_SIZE", "secret"},
 		{"OUTBOX_LEASE_DURATION", "secret"}, {"OUTBOX_LEASE_DURATION", "3s"},
 		{"OUTBOX_PUBLISH_CONCURRENCY", "secret"}, {"OUTBOX_PUBLISH_TIMEOUT", "secret"},
+		{"OUTBOX_RELAY_ENABLED", "secret"}, {"DELIVERY_CONSUMER_ENABLED", "secret"},
+		{"WORKER_CONCURRENCY", "secret"}, {"WORKER_CONCURRENCY", "0"}, {"WORKER_CONCURRENCY", "129"},
+		{"DELIVERY_TASK_TIMEOUT", "secret"}, {"DELIVERY_TASK_TIMEOUT", "0s"},
+		{"DELIVERY_LEASE_DURATION", "secret"}, {"DELIVERY_LEASE_DURATION", "15s"},
+		{"DELIVERY_LEASE_DURATION", "19999ms"}, {"DELIVERY_LEASE_DURATION", "25h"},
 	} {
 		// 子测试结束时恢复环境，避免前一项错误掩盖下一项校验。
 		t.Run(tc.name, func(t *testing.T) {

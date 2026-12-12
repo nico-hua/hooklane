@@ -17,4 +17,8 @@ type EventDelivery struct {
 	Status         string
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
+	Generation     int32
+	LockToken      pgtype.UUID
+	LockedUntil    pgtype.Timestamptz
+	NextRetryAt    pgtype.Timestamptz
 }

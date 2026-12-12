@@ -11,6 +11,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -30,6 +31,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -49,6 +51,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -68,6 +71,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -87,6 +91,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -106,6 +111,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
@@ -125,6 +131,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/subscriptions/queries.sql
     gen:
       go:
@@ -144,6 +151,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/events/queries.sql
     gen:
       go:
@@ -163,6 +171,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/event_deliveries/queries.sql
     gen:
       go:
@@ -182,6 +191,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/api_keys/queries.sql
     gen:
       go:
@@ -201,6 +211,7 @@ sql:
       - sql/schema/event_deliveries.sql
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
     queries: internal/outbox/queries.sql
     gen:
       go:

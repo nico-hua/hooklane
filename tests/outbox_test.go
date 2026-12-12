@@ -18,6 +18,7 @@ func (f orgFixture) initialOutbox(ctx context.Context, t *testing.T, event event
 	err := f.pool.QueryRow(ctx, `SELECT count(DISTINCT d.id),
 		count(DISTINCT o.delivery_id) FILTER (
 			WHERE d.status='pending' AND o.generation=1 AND o.status='ready'
+			AND d.generation=o.generation AND d.lock_token IS NULL AND d.locked_until IS NULL AND d.next_retry_at IS NULL
 			AND o.publish_attempts=0 AND o.last_error IS NULL AND o.published_at IS NULL
 			AND o.lock_token IS NULL AND o.locked_until IS NULL
 			AND o.available_at=e.created_at AND o.created_at=e.created_at

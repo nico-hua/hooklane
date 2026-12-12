@@ -1,4 +1,4 @@
-// Package queue 将投递任务发布到 Asynq，消息中仅携带调度标识。
+// Package queue 负责投递任务的发布与消费，消息中仅携带调度标识。
 package queue
 
 import (
@@ -12,6 +12,9 @@ const QueueName = "delivery"
 
 // TaskType 标识投递任务及消息格式版本。
 const TaskType = "delivery:send:v1"
+
+// maxRetries 仅限制领取前基础设施故障的队列重试，不代表 HTTP 投递次数。
+const maxRetries = 3
 
 // Task 标识一次投递调度，业务数据留在 PostgreSQL。
 type Task struct {

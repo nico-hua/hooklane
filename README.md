@@ -14,7 +14,9 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 在项目详情的“事件管理”中，创建者可以提交 JSON 事件，所有成员都可以按事件类型筛选，查看事件和投递详情。每个匹配的订阅生成一条“等待投递”的记录，保存当时的目标地址。相同请求用原幂等键重试会返回同一事件。
 
-事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。当前阶段只入队，投递保持 `pending`，不会访问目标 URL。旧版数据卷请先[补齐 Outbox 表和历史任务](docs/本地开发.md#初始化或升级数据库)。
+事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。
+
+**当前部署默认只发布任务。** Asynq 消费者和投递执行租约在隔离测试中验证。正式入口尚未提供 HTTP 执行器，投递保持 `pending`，不会访问目标 URL。已有卷请先[补齐 Outbox 和投递租约字段](docs/本地开发.md#初始化或升级数据库)，再更新服务。
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
@@ -53,7 +55,7 @@ docker compose ps
 (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/readyz).StatusCode
 ```
 
-Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`，API 就绪检查返回 `200`。Worker 没有 HTTP 端口，启动后也会发布历史积压任务，详见[配置和队列核验](docs/本地开发.md#运行和验证-outbox-relay)。打开 [Hooklane 登录页](http://127.0.0.1:3000) 注册账户，登录后即可在“我的组织”创建组织。API 默认地址为 `http://127.0.0.1:8080`。端口可在 `.env` 中调整，变量名见 [.env.example](.env.example)。
+Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`，API 就绪检查返回 `200`。Worker 没有 HTTP 端口，启动后也会发布历史积压任务，详见[配置和发布验证](docs/本地开发.md#运行和验证-outbox-relay)。打开 [Hooklane 登录页](http://127.0.0.1:3000) 注册账户，登录后即可在“我的组织”创建组织。API 默认地址为 `http://127.0.0.1:8080`。端口可在 `.env` 中调整，变量名见 [.env.example](.env.example)。
 
 ## 常用命令
 
@@ -61,7 +63,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 |---|---|
 | 只更新 Go API | `docker compose up -d --build --no-deps --wait server` |
 | 只更新 Worker | `docker compose up -d --build --no-deps worker` |
-| 查看队列积压和任务样本 | `docker compose exec -T worker hooklane-worker -inspect` |
+| 查看 Worker 日志 | `docker compose logs --tail 20 worker` |
 | 只更新 Vue 前端 | `docker compose up -d --build --no-deps --wait web` |
 | 查看 API 日志 | `docker compose logs --tail 30 server` |
 | 运行 Go 常规测试 | `go test ./...` |
@@ -84,10 +86,11 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/subscriptions/` | 端点订阅管理和项目内事件匹配 |
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
-| `internal/event_deliveries/` | 批量保存投递记录、查询投递列表和目标地址快照 |
+| `internal/event_deliveries/` | 批量保存投递、查询目标地址快照和原子领取执行租约 |
 | `cmd/worker/`、`internal/common/envconfig/` | Worker 启动入口和两个进程共享的数据库配置 |
 | `internal/outbox/` | 在事件事务内创建任务，Relay 独立领取、发布和确认 |
-| `internal/queue/` | Asynq 消息格式、入队和任务核验 |
+| `internal/queue/` | Asynq 消息格式、入队、消费服务和任务路由 |
+| `internal/worker/` | 校验投递消息、申请执行租约并移交执行器 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |

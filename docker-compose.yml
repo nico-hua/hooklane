@@ -35,7 +35,7 @@ services:
   worker:
     build: .
     entrypoint: ["/usr/local/bin/hooklane-worker"]
-    stop_grace_period: 15s
+    stop_grace_period: 40s
     depends_on:
       - postgres
       - redis
@@ -49,6 +49,11 @@ services:
       OUTBOX_LEASE_DURATION: ${OUTBOX_LEASE_DURATION:-30s}
       OUTBOX_PUBLISH_CONCURRENCY: ${OUTBOX_PUBLISH_CONCURRENCY:-5}
       OUTBOX_PUBLISH_TIMEOUT: ${OUTBOX_PUBLISH_TIMEOUT:-3s}
+      OUTBOX_RELAY_ENABLED: ${OUTBOX_RELAY_ENABLED:-true}
+      DELIVERY_CONSUMER_ENABLED: ${DELIVERY_CONSUMER_ENABLED:-false}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      DELIVERY_LEASE_DURATION: ${DELIVERY_LEASE_DURATION:-30s}
+      DELIVERY_TASK_TIMEOUT: ${DELIVERY_TASK_TIMEOUT:-15s}
 
   postgres:
     image: postgres:17.12-bookworm
@@ -69,6 +74,7 @@ services:
       - ./sql/schema/event_deliveries.sql:/docker-entrypoint-initdb.d/070-event_deliveries.sql:ro
       - ./sql/schema/api_keys.sql:/docker-entrypoint-initdb.d/080-api_keys.sql:ro
       - ./sql/schema/outbox_events.sql:/docker-entrypoint-initdb.d/090-outbox_events.sql:ro
+      - ./sql/schema/delivery_leases.sql:/docker-entrypoint-initdb.d/100-delivery_leases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

@@ -11,11 +11,15 @@ import (
 )
 
 type Querier interface {
+	// 仅消费当前代次。Relay 完成入队但尚未确认时，允许领取并保留独立的 Outbox 发布租约。
+	ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (EventDelivery, error)
 	CountDeliveries(ctx context.Context, arg CountDeliveriesParams) (int64, error)
 	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error)
 	GetVisibleDelivery(ctx context.Context, arg GetVisibleDeliveryParams) (GetVisibleDeliveryRow, error)
 	GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDParams) (pgtype.UUID, error)
 	ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]ListDeliveriesRow, error)
+	// 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
+	LockDelivery(ctx context.Context, arg LockDeliveryParams) (LockDeliveryRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

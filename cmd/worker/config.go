@@ -13,12 +13,18 @@ import (
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/worker"
 )
 
 type config struct {
-	db    postgres.Config
-	redis queue.Config
-	relay outbox.Config
+	db              postgres.Config
+	redis           queue.Config
+	relay           outbox.Config
+	relayEnabled    bool
+	consumerEnabled bool
+	concurrency     int
+	leaseDuration   time.Duration
+	taskTimeout     time.Duration
 }
 
 // loadConfig 读取 Worker 的数据库、队列和调度参数，启动时不依赖 Redis 在线或 API 签名密钥。
@@ -59,10 +65,38 @@ func loadConfig() (config, error) {
 	if err := relay.Validate(); err != nil {
 		return config{}, err
 	}
+	relayEnabled, err := strconv.ParseBool(envconfig.Or("OUTBOX_RELAY_ENABLED", "true"))
+	if err != nil {
+		return config{}, errors.New("OUTBOX_RELAY_ENABLED 必须是布尔值")
+	}
+	consumerEnabled, err := strconv.ParseBool(envconfig.Or("DELIVERY_CONSUMER_ENABLED", "false"))
+	if err != nil {
+		return config{}, errors.New("DELIVERY_CONSUMER_ENABLED 必须是布尔值")
+	}
+	concurrency, err := strconv.Atoi(envconfig.Or("WORKER_CONCURRENCY", "10"))
+	if err != nil {
+		return config{}, errors.New("WORKER_CONCURRENCY 必须是整数")
+	}
+	lease, err := time.ParseDuration(envconfig.Or("DELIVERY_LEASE_DURATION", "30s"))
+	if err != nil {
+		return config{}, errors.New("DELIVERY_LEASE_DURATION 必须是有效时长")
+	}
+	timeout, err := time.ParseDuration(envconfig.Or("DELIVERY_TASK_TIMEOUT", "15s"))
+	if err != nil {
+		return config{}, errors.New("DELIVERY_TASK_TIMEOUT 必须是有效时长")
+	}
+	if err := worker.ValidateConfig(concurrency, lease, timeout); err != nil {
+		return config{}, err
+	}
 	return config{
-		db:    db,
-		redis: queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
-		relay: relay,
+		db:              db,
+		redis:           queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
+		relay:           relay,
+		relayEnabled:    relayEnabled,
+		consumerEnabled: consumerEnabled,
+		concurrency:     concurrency,
+		leaseDuration:   lease,
+		taskTimeout:     timeout,
 	}, nil
 }
 
