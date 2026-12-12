@@ -6,7 +6,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/common/httpapi"
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
@@ -23,6 +25,7 @@ type Dependencies struct {
 	Pool          *pgxpool.Pool
 	Logger        *slog.Logger
 	Auth          *auth.Service
+	APIKeys       *apikeys.Service
 	Organisations *organisations.Service
 	Members       *organisationmembers.Service
 	Invites       *organisationinvites.Service
@@ -33,12 +36,13 @@ type Dependencies struct {
 	Deliveries    *eventdeliveries.Service
 }
 
-// NewRouter 创建 Gin Engine，在统一的版本前缀下分别挂载公开和需要 JWT 的接口。
+// NewRouter 分离公开、后台 JWT 和外部项目密钥路由，外部鉴权与事件处理共用请求期限。
 func NewRouter(d Dependencies) *gin.Engine {
 	engine := gin.New()
 	health.RegisterRoutes(engine, d.Pool, d.Logger)
 	v1 := engine.Group("/v1")
 	protected := v1.Group("", d.Auth.RequireAccessToken())
+	external := v1.Group("", httpapi.WithTimeout, d.APIKeys.RequireAPIKey(d.Logger))
 	auth.RegisterRoutes(v1, protected, d.Auth, d.Logger)
 	organisations.RegisterRoutes(protected, d.Organisations, d.Logger)
 	organisationmembers.RegisterRoutes(protected, d.Members, d.Logger)
@@ -46,7 +50,8 @@ func NewRouter(d Dependencies) *gin.Engine {
 	projects.RegisterRoutes(protected, d.Projects, d.Logger)
 	endpoints.RegisterRoutes(protected, d.Endpoints, d.Logger)
 	subscriptions.RegisterRoutes(protected, d.Subscriptions, d.Logger)
-	events.RegisterRoutes(protected, d.Events, d.Logger)
+	apikeys.RegisterRoutes(protected, d.APIKeys, d.Logger)
+	events.RegisterRoutes(protected, external, d.Events, d.Logger)
 	eventdeliveries.RegisterRoutes(protected, d.Deliveries, d.Logger)
 	return engine
 }

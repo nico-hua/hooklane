@@ -9,6 +9,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -26,6 +27,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -43,6 +45,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -60,6 +63,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -77,6 +81,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -94,6 +99,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
@@ -111,6 +117,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/subscriptions/queries.sql
     gen:
       go:
@@ -128,6 +135,7 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/events/queries.sql
     gen:
       go:
@@ -145,11 +153,30 @@ sql:
       - sql/schema/subscriptions.sql
       - sql/schema/events.sql
       - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
     queries: internal/event_deliveries/queries.sql
     gen:
       go:
         package: repo
         out: internal/event_deliveries/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+      - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
+      - sql/schema/events.sql
+      - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
+    queries: internal/api_keys/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/api_keys/repo
         sql_package: pgx/v5
         emit_interface: true
         omit_unused_structs: true

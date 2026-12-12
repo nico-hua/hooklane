@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/common/httpapi"
 )
@@ -18,18 +19,20 @@ type handler struct {
 	logger  *slog.Logger
 }
 
-// RegisterRoutes 在 JWT 鉴权分组中注册事件创建、列表和详情。
-func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
+// RegisterRoutes 在后台注册事件读写接口，项目密钥分组只允许外部提交事件。
+func RegisterRoutes(protected, external *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	group := protected.Group("/organisations/:id/projects/:projectID/events", httpapi.WithTimeout)
+	group := protected.Group("/organisations/:organisationID/projects/:projectID/events", httpapi.WithTimeout)
 	group.POST("", h.create)
 	group.GET("", h.list)
 	group.GET("/:eventID", h.get)
+	external.POST("/events", h.external)
 }
 
 var errTooLarge = errors.New("请求体超过 1 MiB")
 
 var eventErrors = []httpapi.ErrorMapping{
+	{Err: apikeys.ErrInvalidKey, Status: http.StatusUnauthorized, Code: "invalid_api_key"},
 	{Err: errInput, Status: http.StatusBadRequest, Code: "invalid_input"},
 	{Err: errForbidden, Status: http.StatusForbidden, Code: "forbidden"},
 	{Err: errNotFound, Status: http.StatusNotFound, Code: "not_found"},
@@ -44,7 +47,7 @@ func (h handler) fail(c *gin.Context, err error) {
 
 // requestScope 将路径中的组织与项目标识和经过认证的用户组合为访问范围。
 func (h handler) requestScope(c *gin.Context) (scope, bool) {
-	org, orgOK := httpapi.ParseUUID(c.Param("id"))
+	org, orgOK := httpapi.ParseUUID(c.Param("organisationID"))
 	project, projectOK := httpapi.ParseUUID(c.Param("projectID"))
 	if !orgOK || !projectOK {
 		h.fail(c, errInput)
@@ -53,7 +56,7 @@ func (h handler) requestScope(c *gin.Context) (scope, bool) {
 	return scope{userID: auth.UserID(c), orgID: org, projectID: project}, true
 }
 
-// create 校验写权限和请求大小，事务提交后用状态码区分新建与幂等重放。
+// create 先检查后台用户的项目权限，再读取和解析事件正文。
 func (h handler) create(c *gin.Context) {
 	sc, ok := h.requestScope(c)
 	if !ok {
@@ -64,6 +67,20 @@ func (h handler) create(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
+	h.ingest(c, sc)
+}
+
+// external 仅使用密钥认证得到的项目，不从路径、查询参数或正文接受项目标识。
+func (h handler) external(c *gin.Context) {
+	if c.Request.URL.Query().Has("project_id") {
+		h.fail(c, errInput)
+		return
+	}
+	h.ingest(c, apikeys.CurrentIdentity(c))
+}
+
+// ingest 统一限制请求大小并解析幂等键，事务提交后区分新建与幂等重放。
+func (h handler) ingest(c *gin.Context, writer eventWriter) {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -81,7 +98,7 @@ func (h handler) create(c *gin.Context) {
 		h.fail(c, errInput)
 		return
 	}
-	item, created, err := h.service.create(ctx, sc, keys[0], body)
+	item, created, err := h.service.create(c.Request.Context(), writer, keys[0], body)
 	if err != nil {
 		h.fail(c, err)
 		return

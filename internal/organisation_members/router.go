@@ -19,18 +19,18 @@ type handler struct {
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
 	routes := protected.Group("", httpapi.WithTimeout)
-	routes.GET("/organisations/:id/members", h.members)
-	routes.DELETE("/organisations/:id/members/:userID", h.removeMember)
+	routes.GET("/organisations/:organisationID/members", h.members)
+	routes.DELETE("/organisations/:organisationID/members/:userID", h.removeMember)
 }
 
 // members 读取路径指定的组织，通过认证用户的成员资格获取可见名册。
 func (h handler) members(c *gin.Context) {
-	id, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, organisations.ErrNotFound)
 		return
 	}
-	members, err := h.service.Members(c.Request.Context(), auth.UserID(c), id)
+	members, err := h.service.Members(c.Request.Context(), auth.UserID(c), orgID)
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -40,7 +40,7 @@ func (h handler) members(c *gin.Context) {
 
 // removeMember 解析组织与目标成员的标识，从认证上下文取得操作人。
 func (h handler) removeMember(c *gin.Context) {
-	orgID, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, organisations.ErrNotFound)
 		return

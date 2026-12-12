@@ -3,7 +3,7 @@ import Icon from './Icon.vue'
 
 const props = defineProps<{
   label: string
-  items: ReadonlyArray<{ value: string; label: string; icon?: 'endpoint' | 'bolt' }>
+  items: ReadonlyArray<{ value: string; label: string; icon?: 'endpoint' | 'bolt' | 'key' }>
   disabled?: boolean
   controls?: string
 }>()

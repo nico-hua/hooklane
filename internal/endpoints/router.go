@@ -17,7 +17,7 @@ type handler struct {
 // RegisterRoutes 在 JWT 鉴权分组下注册端点的创建、分页列表、详情及局部更新。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	group := protected.Group("/organisations/:id/projects/:projectID/endpoints", httpapi.WithTimeout)
+	group := protected.Group("/organisations/:organisationID/projects/:projectID/endpoints", httpapi.WithTimeout)
 	group.POST("", h.save)
 	group.GET("", h.list)
 	group.GET("/:endpointID", h.get)
@@ -40,7 +40,7 @@ func (h handler) fail(c *gin.Context, err error) {
 func (h handler) requestScope(c *gin.Context) (scope, bool) {
 	var sc scope
 	var ok bool
-	if sc.orgID, ok = httpapi.ParseUUID(c.Param("id")); !ok {
+	if sc.orgID, ok = httpapi.ParseUUID(c.Param("organisationID")); !ok {
 		h.fail(c, errInput)
 		return scope{}, false
 	}

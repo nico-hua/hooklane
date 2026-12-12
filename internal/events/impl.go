@@ -64,6 +64,22 @@ type scope struct {
 	userID, orgID, projectID pgtype.UUID
 }
 
+// eventWriter 将项目身份和对应的事务内授权绑定，两个入口都必须执行复核。
+type eventWriter interface {
+	ProjectID() pgtype.UUID
+	AuthorizeEvent(context.Context, pgx.Tx) error
+}
+
+// ProjectID 返回后台请求路径中已经通过成员资格预检的项目。
+func (sc scope) ProjectID() pgtype.UUID {
+	return sc.projectID
+}
+
+// AuthorizeEvent 在事件事务中复核并锁定组织创建者的成员关系。
+func (sc scope) AuthorizeEvent(ctx context.Context, tx pgx.Tx) error {
+	return checkOwner(ctx, tx, sc)
+}
+
 // summary 将查询返回的公开列转换为事件摘要，保留可空的路由完成时间。
 func summary(id, projectID pgtype.UUID, eventType string, count int32, created, routed pgtype.Timestamptz) Summary {
 	item := Summary{
@@ -124,9 +140,9 @@ func checkOwner(ctx context.Context, db repo.DBTX, sc scope) error {
 	return nil
 }
 
-// create 在同一事务内重新锁定成员资格，只有成功插入的新事件才执行路由。
-func (s *Service) create(ctx context.Context, sc scope, key string, body createInput) (Summary, bool, error) {
-	input, err := prepare(sc.projectID, key, body)
+// create 在同一事务内锁定授权依据、幂等写入事件，并仅对新事件执行路由。
+func (s *Service) create(ctx context.Context, writer eventWriter, key string, body createInput) (Summary, bool, error) {
+	input, err := prepare(writer.ProjectID(), key, body)
 	if err != nil {
 		return Summary{}, false, err
 	}
@@ -134,7 +150,7 @@ func (s *Service) create(ctx context.Context, sc scope, key string, body createI
 	var created bool
 	// 读已提交允许冲突后的下一条 SELECT 看到刚刚提交的并发请求。
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := checkOwner(ctx, tx, sc); err != nil {
+		if err := writer.AuthorizeEvent(ctx, tx); err != nil {
 			return err
 		}
 		q := repo.New(tx)

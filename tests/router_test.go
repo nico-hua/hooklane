@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/api"
+	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
@@ -36,6 +37,7 @@ func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
 		Projects:      projects.NewService(pool),
 		Endpoints:     endpoints.NewService(pool),
 		Subscriptions: subscriptions.NewService(pool),
+		APIKeys:       apikeys.NewService(pool),
 		Events:        events.NewService(pool),
 		Deliveries:    eventdeliveries.NewService(pool),
 	})

@@ -39,6 +39,19 @@ func ReadLimitedInput(c *gin.Context, dst any, limit int64) bool {
 	return dec.Decode(dst) == nil && dec.Decode(new(any)) == io.EOF
 }
 
+// BearerToken 只从唯一的 Authorization 头提取凭据，缺失、重复或方案错误时返回空串。
+func BearerToken(c *gin.Context) string {
+	headers := c.Request.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return ""
+	}
+	scheme, raw, ok := strings.Cut(headers[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return raw
+}
+
 // ParseUUID 解析带连字符的 UUID，调用方根据接口约定决定无效标识的响应。
 func ParseUUID(raw string) (pgtype.UUID, bool) {
 	var id pgtype.UUID

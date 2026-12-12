@@ -18,7 +18,7 @@ type handler struct {
 // RegisterRoutes 在已有 JWT 鉴权的 /v1 分组中挂载组织下的项目接口。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	routes := protected.Group("/organisations/:id/projects", httpapi.WithTimeout)
+	routes := protected.Group("/organisations/:organisationID/projects", httpapi.WithTimeout)
 	routes.POST("", h.saveProject)
 	routes.GET("", h.projects)
 	routes.GET("/:projectID", h.getProject)
@@ -39,7 +39,7 @@ var projectErrors = []httpapi.ErrorMapping{
 
 // saveProject 解析新建或改名请求。组织和项目标识取自路由，身份来自认证上下文。
 func (h handler) saveProject(c *gin.Context) {
-	orgID, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, errProjectInput)
 		return
@@ -72,7 +72,7 @@ func (h handler) saveProject(c *gin.Context) {
 
 // projects 校验组织标识及分页参数，返回当前成员可见的项目数组。
 func (h handler) projects(c *gin.Context) {
-	orgID, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, errProjectInput)
 		return
@@ -92,7 +92,7 @@ func (h handler) projects(c *gin.Context) {
 
 // getProject 校验两个路径标识，由服务按当前用户的组织成员资格查询详情。
 func (h handler) getProject(c *gin.Context) {
-	orgID, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, errProjectInput)
 		return

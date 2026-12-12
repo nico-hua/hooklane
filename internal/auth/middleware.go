@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/nico-hua/hooklane/internal/common/httpapi"
 )
 
 const userIDKey = "hooklane.auth.userID"
@@ -30,13 +31,8 @@ func RequireAccessToken(key []byte) gin.HandlerFunc {
 	// 每个请求独立解析声明，不将凭据写入响应或日志。
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		headers := c.Request.Header.Values("Authorization")
-		if len(headers) != 1 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": "invalid_token"})
-			return
-		}
-		scheme, raw, ok := strings.Cut(headers[0], " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || raw == "" || len(raw) > 4096 {
+		raw := httpapi.BearerToken(c)
+		if raw == "" || len(raw) > 4096 {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": "invalid_token"})
 			return
 		}

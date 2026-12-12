@@ -1171,3 +1171,123 @@ test('事件创建、丢失响应后幂等重试、分页筛选、投递快照�
     await Promise.all([owner.close(), member.close()])
   }
 })
+
+test('项目 API Keys 仅创建者可见，密钥只展示一次并支持复制、接入与撤销', async ({ browser, request }) => {
+  const owner = await browser.newPage()
+  const member = await browser.newPage()
+  const password = randomBytes(18).toString('hex')
+  const ownerEmail = 'owner-api-keys@example.com'
+  const memberEmail = 'member-api-keys@example.com'
+  const secretPattern = /hlk_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}/
+  let leaked = false
+  owner.on('console', entry => { if (secretPattern.test(entry.text())) leaked = true })
+  owner.on('request', req => { if (secretPattern.test(req.url())) leaked = true })
+  try {
+    const [headers, memberHeaders] = await Promise.all([
+      account(request, ownerEmail, password), account(request, memberEmail, password),
+    ])
+    const org = await request.post(apiOrigin + '/v1/organisations', { headers, data: { name: '接入小组' } })
+    expect(org.status()).toBe(201)
+    const organisation = '/organisations/' + (await org.json()).id
+    const invite = await request.post(apiOrigin + '/v1' + organisation + '/invites', { headers, data: { email: memberEmail } })
+    expect(invite.status()).toBe(201)
+    const accept = apiOrigin + '/v1/me/organisation-invites/' + (await invite.json()).id + '/accept'
+    expect((await request.post(accept, { headers: memberHeaders })).status()).toBe(204)
+    const project = await request.post(apiOrigin + '/v1' + organisation + '/projects', { headers, data: { name: '订单接入' } })
+    expect(project.status()).toBe(201)
+    const detail = organisation + '/projects/' + (await project.json()).id
+    const collection = '/v1' + detail + '/api-keys'
+    let memberReads = 0
+    member.on('request', req => { if (new URL(req.url()).pathname === collection) memberReads++ })
+    await Promise.all([login(owner, ownerEmail, password), login(member, memberEmail, password)])
+    for (const page of [owner, member]) await expect(page.getByRole('heading', { name: '我的组织' })).toBeVisible()
+    await member.goto(webOrigin + detail + '?tab=api-keys')
+    await expect(member.getByRole('tab', { name: '端点管理' })).toBeVisible()
+    await expect(member.getByRole('tab', { name: 'API Keys' })).toHaveCount(0)
+    await expect(member.getByRole('button', { name: '创建密钥' })).toHaveCount(0)
+
+    await owner.goto(webOrigin + detail)
+    await owner.getByRole('tab', { name: 'API Keys' }).click()
+    const panel = owner.getByRole('region', { name: 'API Keys' })
+    const nav = panel.getByRole('navigation', { name: 'API Key分页' })
+    await expect(nav).toContainText('共 0 条')
+    // 仅在页面内比对复制内容，替身不保留密钥，也不会写入宿主机剪贴板。
+    await owner.evaluate(() => {
+      let result = ''
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async writeText(value: string) {
+          const key = document.querySelector('[aria-label="完整 API Key"]')?.textContent
+          if (key) result = value === key ? 'key' : 'invalid'
+          else result = value.includes('curl') && value.includes('/v1/events') && value.includes('HOOKLANE_API_KEY')
+            && value.includes('Idempotency-Key') && !value.includes('hlk_') ? 'example' : 'invalid'
+        },
+        async readText() { return result },
+      } })
+    })
+    await panel.getByRole('button', { name: '接入示例' }).click()
+    const example = owner.getByRole('dialog', { name: '接入示例' })
+    await example.getByRole('button', { name: '复制示例' }).click()
+    expect(await owner.evaluate(() => navigator.clipboard.readText())).toBe('example')
+    await example.getByRole('button', { name: '关闭', exact: true }).click()
+
+    await panel.getByRole('button', { name: '创建密钥' }).click()
+    const form = owner.getByRole('dialog', { name: '创建密钥' })
+    await form.getByLabel('密钥名称').fill('order-service')
+    const validity = form.getByLabel('有效期', { exact: true })
+    await validity.selectOption({ label: '自定义时间' })
+    await expect(form.getByLabel('过期时间')).toBeVisible()
+    await validity.selectOption({ label: '7 天' })
+    const creation = owner.waitForResponse(res => res.request().method() === 'POST' && new URL(res.url()).pathname === collection)
+    await form.getByRole('button', { name: '创建密钥' }).click()
+    const response = await creation
+    expect(response.status()).toBe(201)
+    expect(response.headers()['cache-control']).toContain('no-store')
+    const created = owner.getByRole('dialog', { name: '密钥已创建' })
+    await expect(created.getByText('请妥善保存此密钥，关闭窗口后将无法再次查看。')).toBeVisible()
+    await created.getByRole('button', { name: '复制密钥' }).click()
+    expect(await owner.evaluate(() => navigator.clipboard.readText())).toBe('key')
+    // 浏览器直接使用弹窗中显示的密钥，测试进程只拿到公开前缀和接入结果。
+    const result = await created.getByLabel('完整 API Key').evaluate(async element => {
+      const key = element.textContent ?? ''
+      const match = /^(hlk_[A-Za-z0-9_-]{16})\.[A-Za-z0-9_-]{43}$/.exec(key)
+      if (!match) throw new Error('一次性密钥格式不正确')
+      const stored = [localStorage, sessionStorage].some(storage => JSON.stringify(storage).includes(key))
+      const submitted = await fetch('/v1/events', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Idempotency-Key': 'e2e-order-paid' },
+        body: JSON.stringify({ event_type: 'order.paid', data: { order_id: 'E2E-101' } }),
+      })
+      return { prefix: match[1], stored, status: submitted.status }
+    })
+    await created.getByRole('button', { name: '关闭', exact: true }).click()
+    expect(result.stored).toBe(false)
+    expect(result.status).toBe(202)
+    await expect(owner.getByLabel('完整 API Key')).toHaveCount(0)
+    const row = panel.getByRole('list', { name: 'API Key 列表' }).getByRole('listitem').filter({ hasText: 'order-service' })
+    await expect(row).toContainText(result.prefix)
+    await expect(row.getByText('有效', { exact: true })).toBeVisible()
+    await expect(nav).toContainText('共 1 条')
+    expect(secretPattern.test(await owner.locator('body').textContent() ?? '')).toBe(false)
+
+    const revoke = row.getByRole('button', { name: '撤销' })
+    const confirm = owner.getByRole('dialog', { name: '撤销密钥' })
+    await revoke.click()
+    await confirm.getByRole('button', { name: '取消' }).click()
+    await expect(revoke).toBeEnabled()
+    await revoke.click()
+    const revocation = owner.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/revoke'))
+    await confirm.getByRole('button', { name: '确认撤销' }).click()
+    expect((await revocation).status()).toBe(204)
+    await expect(row).toContainText('已撤销')
+    await owner.setViewportSize({ width: 375, height: 812 })
+    await owner.reload()
+    await expect(row).toContainText('已撤销')
+    await expect(revoke).toHaveCount(0)
+    await expectProjectFits(owner)
+    expect(secretPattern.test(await owner.locator('body').textContent() ?? '')).toBe(false)
+    expect(memberReads).toBe(0)
+    expect(leaked || secretPattern.test(compose('logs', '--no-color', 'api'))).toBe(false)
+  } finally {
+    await Promise.all([owner.close(), member.close()])
+  }
+})

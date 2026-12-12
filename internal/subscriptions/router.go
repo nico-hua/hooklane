@@ -18,7 +18,7 @@ type handler struct {
 // RegisterRoutes 在 JWT 鉴权分组下注册端点唯一订阅的读写接口。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	group := protected.Group("/organisations/:id/projects/:projectID/endpoints/:endpointID/subscription", httpapi.WithTimeout)
+	group := protected.Group("/organisations/:organisationID/projects/:projectID/endpoints/:endpointID/subscription", httpapi.WithTimeout)
 	group.GET("", h.get)
 	group.POST("", h.save)
 	group.PATCH("", h.save)
@@ -38,7 +38,7 @@ func (h handler) fail(c *gin.Context, err error) {
 
 // requestScope 解析路径中的三个必填标识，用户身份取自已校验的令牌。
 func (h handler) requestScope(c *gin.Context) (scope, bool) {
-	org, orgOK := httpapi.ParseUUID(c.Param("id"))
+	org, orgOK := httpapi.ParseUUID(c.Param("organisationID"))
 	project, projectOK := httpapi.ParseUUID(c.Param("projectID"))
 	endpoint, endpointOK := httpapi.ParseUUID(c.Param("endpointID"))
 	if !orgOK || !projectOK || !endpointOK {

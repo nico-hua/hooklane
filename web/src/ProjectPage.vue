@@ -9,6 +9,7 @@ import ProjectNameForm from './ProjectNameForm.vue'
 import FormDialog from './FormDialog.vue'
 import EndpointPanel from './EndpointPanel.vue'
 import EventPanel from './EventPanel.vue'
+import ApiKeyPanel from './ApiKeyPanel.vue'
 import { message } from './message'
 import { errorMessage, type Organisation } from './organisations'
 import { projectHref, type Project, type ProjectTab } from './projectRoutes'
@@ -18,10 +19,11 @@ const props = defineProps<{ org: Organisation; projectId?: string; tab: ProjectT
 const emit = defineEmits<{ navigate: [event: MouseEvent]; changeTab: [tab: ProjectTab] }>()
 const infoOpen = ref(false)
 const panelId = useId()
-const tabs = [
+const sharedTabs = [
   { value: 'endpoints', label: '端点管理', icon: 'endpoint' },
   { value: 'events', label: '事件管理', icon: 'bolt' },
 ] as const
+const keyTab = { value: 'api-keys', label: 'API Keys', icon: 'key' } as const
 const listHref = projectHref(props.org.id)
 const api = '/v1' + listHref
 const scope = new AbortController()
@@ -34,12 +36,20 @@ const loading = ref(true)
 const error = ref('')
 const writeForbidden = ref(false)
 const canWrite = computed(() => props.org.role_type === 'owner' && !writeForbidden.value)
+const tabs = computed(() => canWrite.value ? [...sharedTabs, keyTab] : sharedTabs)
+// 从可见标签中解析深链接，普通成员即便直接打开密钥链接也不会挂载密钥面板。
+const activeTab = computed(() => tabs.value.find(item => item.value === props.tab) ?? sharedTabs[0])
 const busy = ref(false)
 const newName = ref('')
 const editID = ref('')
 const editedName = ref('')
 const renameError = ref('')
 let revision = 0
+
+function changeTab(value: string) {
+  const selected = tabs.value.find(item => item.value === value)
+  if (selected) emit('changeTab', selected.value)
+}
 
 function isProject(data: Project | null): data is Project {
   return !!data && typeof data.organisation_id === 'string' && data.organisation_id.toLowerCase() === props.org.id.toLowerCase() &&
@@ -182,11 +192,12 @@ function dateTime(value: string) {
       </button>
     </header>
     <section class="work-panel console-card">
-      <PanelTabs :model-value="tab" :items="tabs" label="项目功能" :controls="panelId"
-        @update:model-value="emit('changeTab', $event === 'events' ? 'events' : 'endpoints')" />
-      <div :id="panelId" role="tabpanel" :aria-label="tab === 'events' ? '事件管理' : '端点管理'" class="console-body">
+      <PanelTabs :model-value="activeTab.value" :items="tabs" label="项目功能" :controls="panelId" @update:model-value="changeTab" />
+      <div :id="panelId" role="tabpanel" :aria-label="activeTab.label" class="console-body">
         <KeepAlive>
-          <EndpointPanel v-if="tab === 'endpoints'" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
+          <ApiKeyPanel v-if="activeTab.value === 'api-keys'" :collection="api + '/' + encodeURIComponent(detail.id) + '/api-keys'"
+            :project-id="detail.id" :request="request" />
+          <EndpointPanel v-else-if="activeTab.value === 'endpoints'" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
             :project-id="detail.id" :owner="canWrite" :request="request" />
           <EventPanel v-else :project-path="api + '/' + encodeURIComponent(detail.id)"
             :project-id="detail.id" :owner="canWrite" :request="request" />

@@ -17,7 +17,7 @@ type handler struct {
 // RegisterRoutes 在 JWT 鉴权分组下注册事件的投递列表和项目内投递详情。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
-	group := protected.Group("/organisations/:id/projects/:projectID", httpapi.WithTimeout)
+	group := protected.Group("/organisations/:organisationID/projects/:projectID", httpapi.WithTimeout)
 	group.GET("/events/:eventID/deliveries", h.list)
 	group.GET("/deliveries/:deliveryID", h.get)
 }
@@ -34,7 +34,7 @@ func (h handler) fail(c *gin.Context, err error) {
 
 // requestScope 从已验证的用户身份和路径中的组织、项目标识构造查询范围。
 func (h handler) requestScope(c *gin.Context) (scope, bool) {
-	org, orgOK := httpapi.ParseUUID(c.Param("id"))
+	org, orgOK := httpapi.ParseUUID(c.Param("organisationID"))
 	project, projectOK := httpapi.ParseUUID(c.Param("projectID"))
 	if !orgOK || !projectOK {
 		h.fail(c, errInput)

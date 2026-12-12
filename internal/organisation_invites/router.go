@@ -19,15 +19,15 @@ type handler struct {
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
 	routes := protected.Group("", httpapi.WithTimeout)
-	routes.POST("/organisations/:id/invites", h.invite)
+	routes.POST("/organisations/:organisationID/invites", h.invite)
 	routes.GET("/me/organisation-invites", h.pending)
-	routes.POST("/me/organisation-invites/:id/accept", h.respond(true))
-	routes.POST("/me/organisation-invites/:id/decline", h.respond(false))
+	routes.POST("/me/organisation-invites/:inviteID/accept", h.respond(true))
+	routes.POST("/me/organisation-invites/:inviteID/decline", h.respond(false))
 }
 
 // invite 读取组织和目标邮箱，由服务校验当前用户的邀请权限。
 func (h handler) invite(c *gin.Context) {
-	id, ok := httpapi.ParseUUID(c.Param("id"))
+	orgID, ok := httpapi.ParseUUID(c.Param("organisationID"))
 	if !ok {
 		h.fail(c, organisations.ErrNotFound)
 		return
@@ -39,7 +39,7 @@ func (h handler) invite(c *gin.Context) {
 		h.fail(c, organisations.ErrInvalidInput)
 		return
 	}
-	invite, err := h.service.Invite(c.Request.Context(), auth.UserID(c), id, input.Email)
+	invite, err := h.service.Invite(c.Request.Context(), auth.UserID(c), orgID, input.Email)
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -61,12 +61,12 @@ func (h handler) pending(c *gin.Context) {
 func (h handler) respond(accept bool) gin.HandlerFunc {
 	// 每次请求仅能处理属于当前受邀用户的记录。
 	return func(c *gin.Context) {
-		id, ok := httpapi.ParseUUID(c.Param("id"))
+		inviteID, ok := httpapi.ParseUUID(c.Param("inviteID"))
 		if !ok {
 			h.fail(c, organisations.ErrNotFound)
 			return
 		}
-		if err := h.service.Respond(c.Request.Context(), auth.UserID(c), id, accept); err != nil {
+		if err := h.service.Respond(c.Request.Context(), auth.UserID(c), inviteID, accept); err != nil {
 			h.fail(c, err)
 			return
 		}
