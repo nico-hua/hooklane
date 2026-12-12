@@ -43,8 +43,8 @@ test.beforeAll(async () => {
   await new Promise<void>((resolve, reject) => listener.close(err => err ? reject(err) : resolve()))
   if (!slot || typeof slot === 'string') throw new Error('未取得临时 API 端口')
   env.API_PORT = String(slot.port)
-  compose('up', '-d', '--build', '--wait', '--wait-timeout', '120', 'api', 'postgres')
-  apiOrigin = 'http://' + compose('port', 'api', '8080')
+  compose('up', '-d', '--build', '--wait', '--wait-timeout', '120', 'server', 'postgres')
+  apiOrigin = 'http://' + compose('port', 'server', '8080')
   vite = await createServer({
     logLevel: 'silent',
     server: { host: '127.0.0.1', port: 0, proxy: { '/v1': { target: apiOrigin } } },
@@ -159,11 +159,11 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
   const retry = () => page.getByRole('button', { name: '重试' })
   await expect(retry()).toBeVisible()
   expect(await hasToken()).toBe(true)
-  compose('stop', 'api')
+  compose('stop', 'server')
   await retry().click()
   await expect(retry()).toBeVisible()
   expect(await hasToken()).toBe(true)
-  compose('up', '-d', '--wait', '--wait-timeout', '90', 'postgres', 'api')
+  compose('up', '-d', '--wait', '--wait-timeout', '90', 'postgres', 'server')
   await page.route('**/v1/auth/me', route => route.abort('internetdisconnected'), { times: 1 })
   await retry().click()
   await expect(retry()).toBeVisible()
@@ -197,7 +197,7 @@ test('登录、注册、恢复、服务离线、过期和退出', async ({ conte
   await expect(loginTitle()).toBeVisible()
   await expect(page.getByRole('button', { name: '登录账户' })).toBeInViewport()
   expect(checks).toBe(countAfterLogout)
-  expect(leaked || jwtText.test(compose('logs', '--no-color', 'api'))).toBe(false)
+  expect(leaked || jwtText.test(compose('logs', '--no-color', 'server'))).toBe(false)
 })
 
 test('创建组织、处理邀请、查看名单和移除成员', async ({ browser }, info) => {
@@ -1286,7 +1286,7 @@ test('项目 API Keys 仅创建者可见，密钥只展示一次并支持复制�
     await expectProjectFits(owner)
     expect(secretPattern.test(await owner.locator('body').textContent() ?? '')).toBe(false)
     expect(memberReads).toBe(0)
-    expect(leaked || secretPattern.test(compose('logs', '--no-color', 'api'))).toBe(false)
+    expect(leaked || secretPattern.test(compose('logs', '--no-color', 'server'))).toBe(false)
   } finally {
     await Promise.all([owner.close(), member.close()])
   }

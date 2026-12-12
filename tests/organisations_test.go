@@ -51,8 +51,9 @@ type inboxInvite struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// TestOrganisations 使用同一临时数据库验证 HTTP 权限、邀请和并发写入，子测试各自建立账户。
-func TestOrganisations(t *testing.T) {
+// newOrgFixture 为每组集成测试创建独立的 PostgreSQL 和生产路由，结束时先关连接池再清理容器。
+func newOrgFixture(t *testing.T) orgFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	schema, err := filepath.Abs("../sql/schema")
@@ -78,11 +79,16 @@ func TestOrganisations(t *testing.T) {
 	if err != nil {
 		t.Fatal("无法打开临时连接池")
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	key := make([]byte, 32)
 	rand.Read(key)
 	router := newTestRouter(t, pool, key)
-	f := orgFixture{pool, router, key}
+	return orgFixture{pool, router, key}
+}
+
+// TestOrganisations 使用同一临时数据库验证 HTTP 权限、邀请和并发写入，子测试各自建立账户。
+func TestOrganisations(t *testing.T) {
+	f := newOrgFixture(t)
 	t.Run("authentication", f.authentication)
 	t.Run("creation", f.creation)
 	t.Run("creationRollback", f.creationRollback)

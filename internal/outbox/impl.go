@@ -1,4 +1,4 @@
-// Package outbox 在事件事务中为投递记录保存待发布的调度任务。
+// Package outbox 在事件事务中保存调度任务，由独立的 Relay 领取并发布已提交的任务。
 package outbox
 
 import (

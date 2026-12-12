@@ -6,9 +6,11 @@ COPY cmd/ ./cmd/
 COPY api/ ./api/
 COPY database/ ./database/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/hooklane-api ./cmd
+ENV CGO_ENABLED=0
+RUN go build -mod=readonly -trimpath -o /out/hooklane-api ./cmd && \
+    go build -mod=readonly -trimpath -o /out/hooklane-worker ./cmd/worker
 
 FROM alpine:3.23
-COPY --from=build /out/hooklane-api /usr/local/bin/hooklane-api
+COPY --from=build /out/ /usr/local/bin/
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/hooklane-api"]

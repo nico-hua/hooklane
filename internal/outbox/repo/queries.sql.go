@@ -11,6 +11,71 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimOutboxEvents = `-- name: ClaimOutboxEvents :many
+WITH due AS (
+    SELECT id, CASE WHEN status = 'ready' THEN available_at ELSE locked_until END AS due_at
+    FROM outbox_events
+    WHERE (status = 'ready' AND available_at <= statement_timestamp())
+       OR (status = 'leased' AND locked_until <= statement_timestamp())
+    ORDER BY due_at, id
+    LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
+), claimed AS (
+    UPDATE outbox_events AS o
+    SET status = 'leased',
+        lock_token = gen_random_uuid(),
+        locked_until = clock_timestamp() + $2::interval,
+        publish_attempts = o.publish_attempts + 1,
+        updated_at = clock_timestamp()
+    FROM due
+    WHERE o.id = due.id
+    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts
+)
+SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts
+FROM claimed AS c JOIN due ON due.id = c.id
+ORDER BY due.due_at, c.id
+`
+
+type ClaimOutboxEventsParams struct {
+	BatchSize     int32
+	LeaseDuration pgtype.Interval
+}
+
+type ClaimOutboxEventsRow struct {
+	ID              pgtype.UUID
+	DeliveryID      pgtype.UUID
+	Generation      int32
+	LockToken       pgtype.UUID
+	PublishAttempts int32
+}
+
+// 两类到期任务共用一个领取上限，其他实例已锁定的行留给其当前事务处理。
+func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error) {
+	rows, err := q.db.Query(ctx, claimOutboxEvents, arg.BatchSize, arg.LeaseDuration)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimOutboxEventsRow
+	for rows.Next() {
+		var i ClaimOutboxEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliveryID,
+			&i.Generation,
+			&i.LockToken,
+			&i.PublishAttempts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createOutboxEvents = `-- name: CreateOutboxEvents :execrows
 INSERT INTO outbox_events (delivery_id)
 SELECT unnest($1::uuid[])
@@ -18,6 +83,67 @@ SELECT unnest($1::uuid[])
 
 func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, createOutboxEvents, deliveryIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markOutboxPublished = `-- name: MarkOutboxPublished :execrows
+WITH owned AS MATERIALIZED (
+    SELECT t.id, t.locked_until FROM outbox_events AS t
+    WHERE t.id = $1 AND t.status = 'leased' AND t.lock_token = $2
+    FOR UPDATE
+)
+UPDATE outbox_events AS o
+SET status = 'published', published_at = clock_timestamp(), updated_at = clock_timestamp(),
+    locked_until = NULL, lock_token = NULL, last_error = NULL
+FROM owned
+WHERE o.id = owned.id AND owned.locked_until > clock_timestamp()
+`
+
+type MarkOutboxPublishedParams struct {
+	ID        pgtype.UUID
+	LockToken pgtype.UUID
+}
+
+// 取得行锁后再用数据库实时时钟校验租约，避免把锁等待时间误当作有效期。
+func (q *Queries) MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublishedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markOutboxPublished, arg.ID, arg.LockToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseOutboxEvent = `-- name: ReleaseOutboxEvent :execrows
+WITH owned AS MATERIALIZED (
+    SELECT t.id, t.locked_until FROM outbox_events AS t
+    WHERE t.id = $3 AND t.status = 'leased' AND t.lock_token = $4
+    FOR UPDATE
+)
+UPDATE outbox_events AS o
+SET status = 'ready', available_at = clock_timestamp() + $1::interval,
+    locked_until = NULL, lock_token = NULL, last_error = $2,
+    updated_at = clock_timestamp()
+FROM owned
+WHERE o.id = owned.id AND owned.locked_until > clock_timestamp()
+`
+
+type ReleaseOutboxEventParams struct {
+	RetryDelay pgtype.Interval
+	LastError  pgtype.Text
+	ID         pgtype.UUID
+	LockToken  pgtype.UUID
+}
+
+func (q *Queries) ReleaseOutboxEvent(ctx context.Context, arg ReleaseOutboxEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseOutboxEvent,
+		arg.RetryDelay,
+		arg.LastError,
+		arg.ID,
+		arg.LockToken,
+	)
 	if err != nil {
 		return 0, err
 	}

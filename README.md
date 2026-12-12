@@ -14,11 +14,11 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 在项目详情的“事件管理”中，创建者可以提交 JSON 事件，所有成员都可以按事件类型筛选，查看事件和投递详情。每个匹配的订阅生成一条“等待投递”的记录，保存当时的目标地址。相同请求用原幂等键重试会返回同一事件。
 
-事件、投递和待发布的 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。当前阶段任务停留在 `ready`，尚未接入消息队列或发起 HTTP 投递。升级已有数据卷时请按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)补齐历史待投递任务。
+事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。当前阶段只入队，投递保持 `pending`，不会访问目标 URL。旧版数据卷请先[补齐 Outbox 表和历史任务](docs/本地开发.md#初始化或升级数据库)。
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
-后端使用 Go、Gin、pgx 和 sqlc，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 一起启动 Web、API、PostgreSQL 和 Redis。
+后端使用 Go、Gin、pgx、sqlc 和 Asynq，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 启动 `web`、`server`、`worker`、`postgres` 和 `redis` 五个服务，其中 `server` 提供 HTTP API。
 
 ## 快速开始
 
@@ -45,21 +45,25 @@ if (!(Test-Path .env)) {
 
 **2. 启动并验证。**
 
+从旧版 `api` 服务升级时，首次启动在下面的 `up` 命令中加上 `--remove-orphans`，移除同一 Compose 项目中已不再定义的容器，释放旧服务占用的端口。前端镜像也需要重建，以便 Nginx 使用 `server:8080`。
+
 ```powershell
 docker compose up -d --build --wait --wait-timeout 120
 docker compose ps
 (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/readyz).StatusCode
 ```
 
-四个服务应显示 `healthy`，就绪检查应返回 `200`。打开 [Hooklane 登录页](http://127.0.0.1:3000) 注册账户，登录后即可在“我的组织”创建组织。API 默认地址为 `http://127.0.0.1:8080`。端口可在 `.env` 中调整，变量名见 [.env.example](.env.example)。
+Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`，API 就绪检查返回 `200`。Worker 没有 HTTP 端口，启动后也会发布历史积压任务，详见[配置和队列核验](docs/本地开发.md#运行和验证-outbox-relay)。打开 [Hooklane 登录页](http://127.0.0.1:3000) 注册账户，登录后即可在“我的组织”创建组织。API 默认地址为 `http://127.0.0.1:8080`。端口可在 `.env` 中调整，变量名见 [.env.example](.env.example)。
 
 ## 常用命令
 
 | 操作 | 在仓库根目录执行 |
 |---|---|
-| 只更新 Go API | `docker compose up -d --build --no-deps --wait api` |
+| 只更新 Go API | `docker compose up -d --build --no-deps --wait server` |
+| 只更新 Worker | `docker compose up -d --build --no-deps worker` |
+| 查看队列积压和任务样本 | `docker compose exec -T worker hooklane-worker -inspect` |
 | 只更新 Vue 前端 | `docker compose up -d --build --no-deps --wait web` |
-| 查看 API 日志 | `docker compose logs --tail 30 api` |
+| 查看 API 日志 | `docker compose logs --tail 30 server` |
 | 运行 Go 常规测试 | `go test ./...` |
 | 配置好宿主机环境后启动 API | `go run ./cmd` |
 | 在 Windows 上构建 API | `go build -o "$env:TEMP/hooklane-api.exe" ./cmd` |
@@ -81,16 +85,19 @@ docker compose ps
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
 | `internal/event_deliveries/` | 批量保存投递记录、查询投递列表和目标地址快照 |
-| `internal/outbox/` | 在事件事务内按投递 ID 批量写入首代待发布任务 |
+| `cmd/worker/`、`internal/common/envconfig/` | Worker 启动入口和两个进程共享的数据库配置 |
+| `internal/outbox/` | 在事件事务内创建任务，Relay 独立领取、发布和确认 |
+| `internal/queue/` | Asynq 消息格式、入队和任务核验 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
-| `tests/` | 使用真实 PostgreSQL 的 Go 集成测试 |
+| `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |
 
 ## 文档
 
 查找业务代码时，从对应模块的 `impl.go` 进入用例，再看同目录的 `queries.sql`。例如接受邀请的事务在 [邀请实现](internal/organisation_invites/impl.go)，锁定和更新邀请的 SQL 在 [邀请查询](internal/organisation_invites/queries.sql)，新增成员的 SQL 在 [成员查询](internal/organisation_members/queries.sql)。变更查询后使用[固定版本的 sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)更新各模块的 `repo/`。
 
+- [架构设计](docs/架构设计.md) · 系统架构图、权限边界、事件路由事务与 Outbox 发布恢复。
 - [HTTP 接口文档](docs/接口文档.md) · 请求、响应、权限、错误码及 PowerShell 调用示例。
 - [本地开发指南](docs/本地开发.md) · 宿主机调试、数据库升级、sqlc 生成和测试命令。
 - [开发记录](docs/开发记录.md) · 按日期查看项目进展。

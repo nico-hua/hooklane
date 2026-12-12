@@ -11,7 +11,12 @@ import (
 )
 
 type Querier interface {
+	// 两类到期任务共用一个领取上限，其他实例已锁定的行留给其当前事务处理。
+	ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error)
 	CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error)
+	// 取得行锁后再用数据库实时时钟校验租约，避免把锁等待时间误当作有效期。
+	MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublishedParams) (int64, error)
+	ReleaseOutboxEvent(ctx context.Context, arg ReleaseOutboxEventParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

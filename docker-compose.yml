@@ -1,5 +1,12 @@
 name: hooklane
 
+x-postgres-client: &postgres-client
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-hooklane}
+  POSTGRES_USER: ${POSTGRES_USER:-hooklane}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+
 services:
   web:
     build: ./web
@@ -11,16 +18,12 @@ services:
       timeout: 3s
       retries: 12
 
-  api:
+  server:
     build: .
     environment:
+      <<: *postgres-client
       HTTP_ADDR: "0.0.0.0:8080"
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: ${POSTGRES_DB:-hooklane}
-      POSTGRES_USER: ${POSTGRES_USER:-hooklane}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     healthcheck:
@@ -28,6 +31,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  worker:
+    build: .
+    entrypoint: ["/usr/local/bin/hooklane-worker"]
+    stop_grace_period: 15s
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      <<: *postgres-client
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-1s}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+      OUTBOX_LEASE_DURATION: ${OUTBOX_LEASE_DURATION:-30s}
+      OUTBOX_PUBLISH_CONCURRENCY: ${OUTBOX_PUBLISH_CONCURRENCY:-5}
+      OUTBOX_PUBLISH_TIMEOUT: ${OUTBOX_PUBLISH_TIMEOUT:-3s}
 
   postgres:
     image: postgres:17.12-bookworm
@@ -57,12 +78,24 @@ services:
 
   redis:
     image: redis:8.2.13-bookworm
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # 使用标准输入设置默认用户的密码摘要，避免明文出现在进程参数中。
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -z "$$REDIS_PASSWORD" ]; then exec docker-entrypoint.sh redis-server; fi
+        digest=$$(printf %s "$$REDIS_PASSWORD" | sha256sum | cut -d ' ' -f 1)
+        exec docker-entrypoint.sh redis-server - <<EOF
+        user default on resetpass #$$digest ~* &* +@all
+        EOF
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli --raw ping | grep -qx PONG"]
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$$REDIS_PASSWORD"; fi; redis-cli --raw ping | grep -qx PONG']
       interval: 5s
       timeout: 3s
       retries: 12
