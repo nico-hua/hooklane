@@ -6,6 +6,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 项目详情页的“端点”区域列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。
 
+在端点详情的“事件订阅”中，创建者可以按回车添加多个事件类型，或勾选“订阅全部事件”。普通成员可以查看订阅。端点和订阅均启用时才会匹配事件，当前阶段仅提供匹配查询。
+
 后端使用 Go、Gin、pgx 和 sqlc，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 一起启动 Web、API、PostgreSQL 和 Redis。
 
 ## 快速开始
@@ -65,6 +67,7 @@ docker compose ps
 | `internal/organisation_members/`、`internal/organisation_invites/` | 成员关系、站内邀请与通知 |
 | `internal/projects/` | 组织下的项目列表、详情、创建与改名 |
 | `internal/endpoints/` | 项目端点的创建、查看、编辑与启停 |
+| `internal/subscriptions/` | 端点订阅管理和项目内事件匹配 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 的 Go 集成测试 |

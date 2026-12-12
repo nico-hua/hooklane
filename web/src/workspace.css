@@ -207,6 +207,21 @@
 .endpoint-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 24px; margin: 16px 0 20px; }
 .endpoint-metadata dt, .endpoint-list time { color: var(--muted); }
 .endpoint-description { white-space: pre-wrap; }
+.subscription-panel { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 22px; }
+.subscription-panel dl { margin-bottom: 0; align-items: center; }
+.subscription-warning { margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: #fff6de; color: #82500b; font-size: .88rem; }
+.subscription-form .all-events { display: flex; align-items: center; gap: 9px; margin: 0; cursor: pointer; }
+.all-events input { width: 17px; height: 17px; margin: 0; accent-color: var(--blue); }
+.subscription-form .all-events + label { margin-top: 20px; }
+.event-tags, .event-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.event-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 9px; border-radius: 6px; background: #edf4ff; color: #194eb7; font-size: .86rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.event-tag button { display: grid; place-items: center; border: 0; background: transparent; padding: 2px; color: inherit; }
+.event-tag button:hover { color: var(--danger); }
+.event-editor { padding: 6px; border-radius: 8px; border: 1px solid #bdccdd; }
+.event-editor:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px #245cdd21; }
+.event-editor input { flex: 1 1 142px; padding: 7px 5px; border: 0; box-shadow: none; }
+.event-editor .quiet { margin-left: auto; color: var(--blue); }
+.event-editor + small { display: block; padding-top: 7px; }
 
 @media (max-width: 800px) {
   .account-layout { grid-template-columns: minmax(0, 1fr); }

@@ -13,6 +13,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
 	"github.com/nico-hua/hooklane/internal/projects"
+	"github.com/nico-hua/hooklane/internal/subscriptions"
 )
 
 // Dependencies 包含进程已初始化的服务，以及就绪探针使用的连接池。
@@ -25,6 +26,7 @@ type Dependencies struct {
 	Invites       *organisationinvites.Service
 	Projects      *projects.Service
 	Endpoints     *endpoints.Service
+	Subscriptions *subscriptions.Service
 }
 
 // NewRouter 创建 Gin Engine，在统一的版本前缀下分别挂载公开和需要 JWT 的接口。
@@ -39,5 +41,6 @@ func NewRouter(d Dependencies) *gin.Engine {
 	organisationinvites.RegisterRoutes(protected, d.Invites, d.Logger)
 	projects.RegisterRoutes(protected, d.Projects, d.Logger)
 	endpoints.RegisterRoutes(protected, d.Endpoints, d.Logger)
+	subscriptions.RegisterRoutes(protected, d.Subscriptions, d.Logger)
 	return engine
 }

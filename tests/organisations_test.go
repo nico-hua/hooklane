@@ -60,7 +60,8 @@ func TestOrganisations(t *testing.T) {
 	}
 	db, err := tcpg.Run(ctx, "postgres:17.12-bookworm",
 		tcpg.WithOrderedInitScripts(filepath.Join(schema, "users.sql"), filepath.Join(schema, "organisations.sql"),
-			filepath.Join(schema, "projects.sql"), filepath.Join(schema, "endpoints.sql")),
+			filepath.Join(schema, "projects.sql"), filepath.Join(schema, "endpoints.sql"),
+			filepath.Join(schema, "subscriptions.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {
@@ -95,6 +96,10 @@ func TestOrganisations(t *testing.T) {
 	t.Run("endpointInput", f.endpointInput)
 	t.Run("endpointScope", f.endpointScope)
 	t.Run("endpointPagination", f.endpointPagination)
+	t.Run("subscriptionLifecycle", f.subscriptionLifecycle)
+	t.Run("subscriptionInput", f.subscriptionInput)
+	t.Run("subscriptionScope", f.subscriptionScope)
+	t.Run("subscriptionMatches", f.subscriptionMatches)
 }
 
 // acceptRollback 验证新增成员失败时，邀请仍可处理，随后重试能完成接受。

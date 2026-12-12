@@ -15,6 +15,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
 	"github.com/nico-hua/hooklane/internal/projects"
+	"github.com/nico-hua/hooklane/internal/subscriptions"
 	"github.com/nico-hua/hooklane/internal/users"
 )
 
@@ -32,5 +33,6 @@ func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
 		Endpoints:     endpoints.NewService(pool),
+		Subscriptions: subscriptions.NewService(pool),
 	})
 }

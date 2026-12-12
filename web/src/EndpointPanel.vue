@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import EndpointForm from './EndpointForm.vue'
-import EndpointStatus from './EndpointStatus.vue'
+import StatusSwitch from './StatusSwitch.vue'
+import SubscriptionPanel from './SubscriptionPanel.vue'
 import FormDialog from './FormDialog.vue'
 import { type Endpoint, type EndpointChanges } from './endpoints'
 import { message } from './message'
@@ -162,13 +163,15 @@ onBeforeUnmount(() => {
         <dt>项目 ID</dt><dd class="mono">{{ detail.project_id }}</dd>
         <dt>目标 URL</dt><dd>{{ detail.target_url }}</dd>
         <dt>描述</dt><dd class="endpoint-description">{{ detail.description || '—' }}</dd>
-        <dt>状态</dt><dd><EndpointStatus :endpoint="detail" :writable="writable" :busy="busy" @toggle="toggleStatus" /></dd>
+        <dt>状态</dt>
+        <dd><StatusSwitch :status="detail.status" :label="detail.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(detail)" /></dd>
         <dt>创建时间</dt><dd><time :datetime="detail.created_at">{{ localTime(detail.created_at) }}</time></dd>
         <dt>更新时间</dt><dd><time :datetime="detail.updated_at">{{ localTime(detail.updated_at) }}</time></dd>
       </dl>
       <div v-if="writable" class="endpoint-actions">
         <button class="secondary" type="button" aria-haspopup="dialog" :disabled="busy" @click="openForm">编辑端点</button>
       </div>
+      <SubscriptionPanel :key="detail.id" :endpoint="detail" :collection="collection" :writable="writable" :request="request" />
     </template>
     <template v-else>
       <template v-if="rows.length">
@@ -177,7 +180,7 @@ onBeforeUnmount(() => {
           <li v-for="row in rows" :key="row.id">
             <button class="endpoint-name" type="button" :disabled="busy" @click="read(row.id)">{{ row.name }}</button>
             <span class="endpoint-url">{{ row.target_url }}</span>
-            <EndpointStatus :endpoint="row" :writable="writable" :busy="busy" @toggle="toggleStatus" />
+            <StatusSwitch :status="row.status" :label="row.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(row)" />
             <time :datetime="row.updated_at">{{ localTime(row.updated_at) }}</time>
           </li>
         </ul>

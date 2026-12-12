@@ -6,6 +6,7 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -20,6 +21,7 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -34,6 +36,7 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -48,6 +51,7 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -62,6 +66,7 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -76,11 +81,27 @@ sql:
       - sql/schema/organisations.sql
       - sql/schema/projects.sql
       - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
         package: repo
         out: internal/endpoints/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+      - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
+    queries: internal/subscriptions/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/subscriptions/repo
         sql_package: pgx/v5
         emit_interface: true
         omit_unused_structs: true
