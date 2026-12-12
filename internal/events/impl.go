@@ -1,4 +1,4 @@
-// Package events 在项目内幂等接收事件，并在同一事务内匹配订阅和生成投递记录。
+// Package events 在项目内幂等接收事件，并在同一事务内匹配订阅、生成投递记录和 Outbox 任务。
 package events
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events/repo"
+	"github.com/nico-hua/hooklane/internal/outbox"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 	subscriptionrepo "github.com/nico-hua/hooklane/internal/subscriptions/repo"
 )
@@ -194,7 +195,7 @@ func replay(ctx context.Context, q *repo.Queries, input repo.InsertEventParams) 
 	return summary(row.ID, row.ProjectID, row.EventType, row.MatchedCount, row.CreatedAt, row.RoutedAt), nil
 }
 
-// route 从一次匹配查询取得地址快照，批量写入所有投递，零匹配也要回填路由时间。
+// route 在同一事务内写入投递快照及对应的首代 Outbox 任务，零匹配也要回填路由时间。
 func route(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input repo.InsertEventParams) (Summary, error) {
 	matches, err := subscriptionrepo.New(tx).MatchSubscriptions(ctx, subscriptionrepo.MatchSubscriptionsParams{
 		ProjectID: input.ProjectID, EventType: input.EventType,
@@ -208,7 +209,11 @@ func route(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input repo.InsertEven
 			EndpointID: match.EndpointID, SubscriptionID: match.SubscriptionID, TargetURL: match.TargetUrl,
 		}
 	}
-	if err := eventdeliveries.CreateBatch(ctx, tx, id, targets); err != nil {
+	deliveryIDs, err := eventdeliveries.CreateBatch(ctx, tx, id, targets)
+	if err != nil {
+		return Summary{}, err
+	}
+	if err := outbox.CreateBatch(ctx, tx, deliveryIDs); err != nil {
 		return Summary{}, err
 	}
 	row, err := repo.New(tx).CompleteRouting(ctx, repo.CompleteRoutingParams{

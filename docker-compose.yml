@@ -47,6 +47,7 @@ services:
       - ./sql/schema/events.sql:/docker-entrypoint-initdb.d/060-events.sql:ro
       - ./sql/schema/event_deliveries.sql:/docker-entrypoint-initdb.d/070-event_deliveries.sql:ro
       - ./sql/schema/api_keys.sql:/docker-entrypoint-initdb.d/080-api_keys.sql:ro
+      - ./sql/schema/outbox_events.sql:/docker-entrypoint-initdb.d/090-outbox_events.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

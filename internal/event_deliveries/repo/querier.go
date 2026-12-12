@@ -12,7 +12,7 @@ import (
 
 type Querier interface {
 	CountDeliveries(ctx context.Context, arg CountDeliveriesParams) (int64, error)
-	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) (int64, error)
+	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error)
 	GetVisibleDelivery(ctx context.Context, arg GetVisibleDeliveryParams) (GetVisibleDeliveryRow, error)
 	GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDParams) (pgtype.UUID, error)
 	ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]ListDeliveriesRow, error)

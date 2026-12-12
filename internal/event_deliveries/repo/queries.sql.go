@@ -31,12 +31,13 @@ func (q *Queries) CountDeliveries(ctx context.Context, arg CountDeliveriesParams
 	return count, err
 }
 
-const createDeliveries = `-- name: CreateDeliveries :execrows
+const createDeliveries = `-- name: CreateDeliveries :many
 INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url)
 SELECT $1::uuid,
        unnest($2::uuid[]),
        unnest($3::uuid[]),
        unnest($4::text[])
+RETURNING id
 `
 
 type CreateDeliveriesParams struct {
@@ -46,17 +47,29 @@ type CreateDeliveriesParams struct {
 	TargetUrls      []string
 }
 
-func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createDeliveries,
+func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, createDeliveries,
 		arg.EventID,
 		arg.EndpointIds,
 		arg.SubscriptionIds,
 		arg.TargetUrls,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one

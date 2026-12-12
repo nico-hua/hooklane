@@ -1,9 +1,10 @@
--- name: CreateDeliveries :execrows
+-- name: CreateDeliveries :many
 INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url)
 SELECT sqlc.arg(event_id)::uuid,
        unnest(sqlc.arg(endpoint_ids)::uuid[]),
        unnest(sqlc.arg(subscription_ids)::uuid[]),
-       unnest(sqlc.arg(target_urls)::text[]);
+       unnest(sqlc.arg(target_urls)::text[])
+RETURNING id;
 
 -- name: GetVisibleEventID :one
 SELECT ev.id

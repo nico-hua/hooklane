@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,6 +234,7 @@ func (f orgFixture) apiKeyEvents(t *testing.T) {
 	if event.ProjectID != project || event.MatchedCount != 1 {
 		t.Fatal("外部入口未在密钥项目内匹配订阅")
 	}
+	tasks := f.initialOutbox(ctx, t, event)
 	for _, tc := range []struct{ url, credential string }{
 		{externalEvents, token}, {externalEvents, second}, {base + "/events", owner.token},
 	} {
@@ -244,6 +246,10 @@ func (f orgFixture) apiKeyEvents(t *testing.T) {
 	different := eventResponse(t, sender.call(ctx, "POST", externalEvents, other, paidEvent), 202)
 	if different.ProjectID != sibling || different.ID == event.ID || different.MatchedCount != 0 {
 		t.Fatal("不同项目复用了其他项目的事件或订阅")
+	}
+	f.initialOutbox(ctx, t, different)
+	if !slices.Equal(tasks, f.initialOutbox(ctx, t, event)) {
+		t.Fatal("切换 API Key 和 JWT 重放时改变了原事件的任务")
 	}
 	deliveries := pageJSON[deliveryView](t, f.call(ctx, "GET", base+"/events/"+event.ID+"/deliveries", owner.token, ""), 1)
 	if len(deliveries) != 1 || deliveries[0].EndpointID != endpoint || deliveries[0].SubscriptionID != sub ||

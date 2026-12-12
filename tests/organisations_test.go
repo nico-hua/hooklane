@@ -63,7 +63,8 @@ func TestOrganisations(t *testing.T) {
 		tcpg.WithOrderedInitScripts(filepath.Join(schema, "users.sql"), filepath.Join(schema, "organisations.sql"),
 			filepath.Join(schema, "projects.sql"), filepath.Join(schema, "endpoints.sql"),
 			filepath.Join(schema, "subscriptions.sql"), filepath.Join(schema, "events.sql"),
-			filepath.Join(schema, "event_deliveries.sql"), filepath.Join(schema, "api_keys.sql")),
+			filepath.Join(schema, "event_deliveries.sql"), filepath.Join(schema, "api_keys.sql"),
+			filepath.Join(schema, "outbox_events.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {
@@ -102,6 +103,7 @@ func TestOrganisations(t *testing.T) {
 	t.Run("subscriptionInput", f.subscriptionInput)
 	t.Run("subscriptionScope", f.subscriptionScope)
 	t.Run("subscriptionMatches", f.subscriptionMatches)
+	t.Run("outboxRouting", f.outboxRouting)
 	t.Run("eventRouting", f.eventRouting)
 	t.Run("eventRollbackAndConcurrency", f.eventRollbackAndConcurrency)
 	t.Run("eventInput", f.eventInput)
@@ -111,6 +113,7 @@ func TestOrganisations(t *testing.T) {
 	t.Run("apiKeyScope", f.apiKeyScope)
 	t.Run("apiKeyEvents", f.apiKeyEvents)
 	t.Run("apiKeyRevocationRace", f.apiKeyRevocationRace)
+	t.Run("outboxBackfill", f.outboxBackfill)
 }
 
 // acceptRollback 验证新增成员失败时，邀请仍可处理，随后重试能完成接受。

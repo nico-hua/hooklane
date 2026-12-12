@@ -26,10 +26,11 @@ type Target struct {
 	TargetURL      string
 }
 
-// CreateBatch 通过事件创建方的事务分批写入投递记录，任一批失败都由调用方回滚整个事务。
-func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []Target) error {
+// CreateBatch 在事件事务中分批写入投递，全部成功后返回数据库生成的 ID，失败由调用方回滚。
+func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []Target) ([]pgtype.UUID, error) {
 	const batchSize = 500
 	q := repo.New(tx)
+	deliveryIDs := make([]pgtype.UUID, 0, len(targets))
 	for batch := range slices.Chunk(targets, batchSize) {
 		params := repo.CreateDeliveriesParams{
 			EventID:         eventID,
@@ -43,15 +44,16 @@ func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []
 			params.SubscriptionIds[i] = target.SubscriptionID
 			params.TargetUrls[i] = target.TargetURL
 		}
-		n, err := q.CreateDeliveries(ctx, params)
+		ids, err := q.CreateDeliveries(ctx, params)
 		if err != nil {
-			return fmt.Errorf("批量创建投递记录: %w", err)
+			return nil, fmt.Errorf("批量创建投递记录: %w", err)
 		}
-		if n != int64(len(batch)) {
-			return fmt.Errorf("应创建 %d 条投递记录，实际创建 %d 条", len(batch), n)
+		if len(ids) != len(batch) {
+			return nil, fmt.Errorf("应创建 %d 条投递记录，实际创建 %d 条", len(batch), len(ids))
 		}
+		deliveryIDs = append(deliveryIDs, ids...)
 	}
-	return nil
+	return deliveryIDs, nil
 }
 
 // Service 使用进程共享的连接池查询投递记录。

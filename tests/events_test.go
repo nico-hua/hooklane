@@ -137,6 +137,7 @@ func (f orgFixture) eventRouting(t *testing.T) {
 	if empty.MatchedCount != 0 || none == nil || len(none) != 0 {
 		t.Fatalf("停用端点和停用订阅都不应命中，实际为 %+v，投递为 %#v", empty, none)
 	}
+	f.initialOutbox(ctx, t, empty)
 
 	const reordered = `{"data": { "order": {"amount": 1, "id": 9007199254740993} }, "event_type":"order.paid"}`
 	if replay := eventResponse(t, sender.call(ctx, "POST", path, owner.token, reordered), 200); replay != event {
@@ -160,7 +161,7 @@ func (f orgFixture) eventRouting(t *testing.T) {
 	}
 }
 
-// eventRollbackAndConcurrency 强制投递失败后并发重试同一幂等键，检查事务原子性和数据库约束。
+// eventRollbackAndConcurrency 分别强制投递和 Outbox 写入失败，再并发重试同一幂等键，检查事务原子性和数据库约束。
 func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 	ctx := t.Context()
 	owner, org, project := f.endpointProject(ctx, t, "event-rollback@example.com")
@@ -174,15 +175,18 @@ func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 	) INSERT INTO subscriptions(endpoint_id,event_types) SELECT id,ARRAY['*'] FROM targets`, project); err != nil {
 		t.Fatal(err)
 	}
-	// 分别按项目和端点归属查两张表，避免通过事件关联时遗漏残留的投递。
+	// 分别按项目和端点归属核对三张表，避免仅通过事件关联时遗漏残留的投递或任务。
 	checkCounts := func(events, deliveries int) {
 		t.Helper()
-		var eventCount, deliveryCount int
+		var eventCount, deliveryCount, outboxCount int
 		err := f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM events WHERE project_id=$1),
-			(SELECT count(*) FROM event_deliveries d JOIN endpoints e ON e.id=d.endpoint_id WHERE e.project_id=$1)`,
-			project).Scan(&eventCount, &deliveryCount)
-		if err != nil || eventCount != events || deliveryCount != deliveries {
-			t.Fatalf("事件和投递数量为 %d、%d，期望 %d、%d，错误为 %v", eventCount, deliveryCount, events, deliveries, err)
+			(SELECT count(*) FROM event_deliveries d JOIN endpoints e ON e.id=d.endpoint_id WHERE e.project_id=$1),
+			(SELECT count(*) FROM outbox_events o JOIN event_deliveries d ON d.id=o.delivery_id
+			 JOIN endpoints e ON e.id=d.endpoint_id WHERE e.project_id=$1)`,
+			project).Scan(&eventCount, &deliveryCount, &outboxCount)
+		if err != nil || eventCount != events || deliveryCount != deliveries || outboxCount != deliveries {
+			t.Fatalf("事件、投递、任务数量为 %d、%d、%d，期望 %d、%d、%d，错误为 %v",
+				eventCount, deliveryCount, outboxCount, events, deliveries, deliveries, err)
 		}
 	}
 	sender := f.withIdempotencyKey("race")
@@ -196,6 +200,18 @@ func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 	}
 	expectOrgStatus(t, rec, 500, "internal_error")
 	checkCounts(0, 0)
+	// 只限制新写入的首代任务，确认 Outbox 的 SQL 错误也会撤销已写入的全部投递。
+	if _, err := f.pool.Exec(ctx, "ALTER TABLE outbox_events ADD CONSTRAINT fail_outbox CHECK (generation <> 1) NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	rec = sender.call(ctx, "POST", path, owner.token, paidEvent)
+	if _, err := f.pool.Exec(ctx, "ALTER TABLE outbox_events DROP CONSTRAINT fail_outbox"); err != nil {
+		t.Fatal(err)
+	}
+	expectOrgStatus(t, rec, 500, "internal_error")
+	checkCounts(0, 0)
+	sender.skipLastOutbox(ctx, t, path, owner.token)
+	checkCounts(0, 0)
 	results := sender.competingPosts(ctx, [2]string{path, path}, owner.token, paidEvent)
 	if results[1].Code == 202 {
 		results[0], results[1] = results[1], results[0]
@@ -206,6 +222,7 @@ func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 		t.Fatalf("并发请求未共享同一份完整路由结果：%+v，%+v", event, replay)
 	}
 	checkCounts(1, 501)
+	f.initialOutbox(ctx, t, event)
 	for _, page := range []struct {
 		query string
 		count int
