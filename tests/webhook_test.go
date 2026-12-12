@@ -1,0 +1,238 @@
+//go:build integration
+
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hibiken/asynq"
+	"github.com/nico-hua/hooklane/internal/dispatcher"
+	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/outbox/repo"
+	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/executor"
+)
+
+// TestWebhookDelivery 从生产事件路由经过真实数据库、Relay 和 Asynq 消费者，仅将最终网络连接定向到本地测试端点。
+func TestWebhookDelivery(t *testing.T) {
+	c := newConsumerFixture(t)
+	// 真实网络策略仅在队列中只有回环地址任务时使用，后续用例一律注入本地连接。
+	t.Run("blockedBeforePublishConfirmation", c.blockedWebhook)
+	t.Run("http", c.webhookHTTP)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	r := c.newRecovery(t, 50)
+	if n, err := r.RecoverProcessing(ctx); err != nil || n != 0 {
+		t.Fatalf("已保存的 HTTP 结果不应重新调度，恢复 %d 条，错误 %v", n, err)
+	}
+	if n, err := r.RecoverPending(ctx); err != nil || n != 0 {
+		t.Fatalf("已关闭的投递不应重新发布，恢复 %d 条，错误 %v", n, err)
+	}
+	if n, err := c.relay.RunOnce(ctx); err != nil || n != 0 {
+		t.Fatalf("恢复后不应有待发布任务，实际 %d 条，错误 %v", n, err)
+	}
+}
+
+// startWebhookConsumer 复用正式的任务处理器与执行器，停机时先排空消费者再释放 HTTP 连接。
+func (c consumerFixture) startWebhookConsumer(t *testing.T, d *dispatcher.Dispatcher) {
+	t.Helper()
+	t.Cleanup(d.CloseIdleConnections)
+	service := eventdeliveries.NewService(c.pool)
+	handler, err := consumer.NewHandler(service, executor.New(service, d), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := consumer.NewServer(c.cfg, 2, 15*time.Second, handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Shutdown)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// webhookTarget 通过正式管理接口修改夹具中唯一的端点，已生成投递应保留各自的地址快照。
+func (c consumerFixture) webhookTarget(ctx context.Context, t *testing.T, url string) {
+	t.Helper()
+	path := c.base + "/endpoints"
+	rows := pageJSON[endpointView](t, c.call(ctx, "GET", path, c.owner.token, ""), 1)
+	if len(rows) != 1 {
+		t.Fatalf("夹具应只有一个端点，实际 %d 条", len(rows))
+	}
+	body := fmt.Sprintf(`{"target_url":%q}`, url)
+	expectOrgStatus(t, c.call(ctx, "PATCH", path+"/"+rows[0].ID, c.owner.token, body), 200, "")
+}
+
+// webhookHTTP 在消费者启动前创建不同地址的投递，核对实际请求、响应分类、终态和同一消息再次入队时的幂等性。
+func (c consumerFixture) webhookHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	// 只监听 httptest 的环回地址，超时场景通过请求取消信号结束。
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		c.checkWebhookRequest(t, r)
+		if r.URL.Path == "/timeout" {
+			select {
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+			return
+		}
+		code, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		if err != nil {
+			t.Error("快照地址被替换或跟随了重定向")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if code == http.StatusFound {
+			w.Header().Set("Location", "/unexpected")
+		}
+		w.WriteHeader(code)
+		if code != http.StatusNoContent {
+			_, _ = w.Write([]byte(`{"token":"must-not-persist"}`))
+		}
+	}))
+	t.Cleanup(endpoint.Close)
+
+	cases := []struct {
+		path, status, kind string
+		code               int
+	}{
+		{"200", "succeeded", "", 200},
+		{"201", "succeeded", "", 201},
+		{"204", "succeeded", "", 204},
+		{"302", "failed", "http_status", 302},
+		{"400", "failed", "http_status", 400},
+		{"429", "failed", "http_status", 429},
+		{"500", "failed", "http_status", 500},
+		{"timeout", "unknown", "timeout", 0},
+	}
+	ids := make([]string, len(cases))
+	const target = "http://93.184.216.34/"
+	for i, tc := range cases {
+		c.webhookTarget(ctx, t, target+tc.path)
+		const body = `{"event_type":"order.paid","data":{"order_id":9007199254740993,"amount":199}}`
+		event := eventResponse(t, c.withIdempotencyKey("webhook-"+tc.path).call(ctx, "POST", c.base+"/events", c.owner.token, body), 202)
+		tasks := c.initialOutbox(ctx, t, event)
+		if len(tasks) != 1 {
+			t.Fatalf("每个事件应产生一条投递，实际 %d 条", len(tasks))
+		}
+		ids[i] = tasks[0]
+		if n, err := c.relay.RunOnce(ctx); err != nil || n != 1 {
+			t.Fatalf("应发布一条投递，实际 %d 条，错误 %v", n, err)
+		}
+	}
+	c.webhookTarget(ctx, t, target+"changed")
+	c.startWebhookConsumer(t, dispatcher.NewForTest(2*time.Second, 64, endpoint.Listener.Addr().String()))
+	for i, tc := range cases {
+		c.waitConsumerTask(ctx, t, ids[i], asynq.TaskStateCompleted)
+		deliveryID := c.checkWebhookResult(ctx, t, ids[i], tc.status, tc.kind, tc.code)
+		if i == 0 {
+			// 成功确认后 Asynq 已释放任务 ID，再次发送同代任务仍须由数据库阻止重复投递。
+			if err := c.client.Enqueue(ctx, queue.Task{OutboxID: ids[i], DeliveryID: deliveryID, Generation: 1}); err != nil {
+				t.Fatal(err)
+			}
+			c.waitConsumerTask(ctx, t, ids[i], asynq.TaskStateCompleted)
+			c.checkWebhookResult(ctx, t, ids[i], tc.status, tc.kind, tc.code)
+		}
+	}
+	if n := calls.Load(); n != int32(len(cases)) {
+		t.Fatalf("每次投递只应发送一次请求，实际收到 %d 次", n)
+	}
+}
+
+// checkWebhookRequest 在返回 HTTP 响应前检查数据库，证明尝试已提交且没有跨网络请求持有行锁。
+func (c consumerFixture) checkWebhookRequest(t *testing.T, r *http.Request) {
+	t.Helper()
+	var payload struct {
+		ID        string    `json:"id"`
+		EventType string    `json:"event_type"`
+		CreatedAt time.Time `json:"created_at"`
+		Data      struct {
+			OrderID int64 `json:"order_id"`
+			Amount  int   `json:"amount"`
+		} `json:"data"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&payload) != nil || payload.EventType != "order.paid" ||
+		payload.Data.OrderID != 9007199254740993 || payload.Data.Amount != 199 {
+		t.Error("请求体包含意外字段或原始事件数据、整数精度错误")
+		return
+	}
+	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" || r.UserAgent() != "Hooklane/1.0" ||
+		r.Header.Get("X-Hooklane-Event-Id") != payload.ID || r.Header.Get("X-Hooklane-Event-Type") != payload.EventType ||
+		r.Header.Get("Authorization") != "" {
+		t.Error("Webhook 请求方法或请求头不符合协议")
+	}
+	var processing bool
+	err := c.pool.QueryRow(r.Context(), `SELECT d.status='processing' AND a.status='processing'
+		AND a.attempt_number=1 AND a.completed_at IS NULL AND o.status='published'
+		FROM event_deliveries d JOIN events e ON e.id=d.event_id
+		JOIN outbox_events o ON o.delivery_id=d.id AND o.generation=d.generation
+		JOIN delivery_attempts a ON a.delivery_id=d.id AND a.generation=d.generation
+		WHERE d.id=$1 AND e.id=$2 AND e.created_at=$3 AND d.target_url=$4
+		FOR UPDATE OF d,o,a NOWAIT`, r.Header.Get("X-Hooklane-Delivery-Id"), payload.ID, payload.CreatedAt,
+		"http://"+r.Host+r.URL.RequestURI()).Scan(&processing)
+	if err != nil || !processing {
+		t.Errorf("发送时应使用已提交且未持锁的投递快照和尝试，错误 %v", err)
+	}
+}
+
+// checkWebhookResult 核实三表终态在同一事务中写入，响应摘要不应保存原始凭据。
+func (c consumerFixture) checkWebhookResult(ctx context.Context, t *testing.T, id, status, kind string, code int) string {
+	t.Helper()
+	var deliveryID string
+	var complete bool
+	err := c.pool.QueryRow(ctx, `SELECT d.id::text,
+		d.status=CASE WHEN a.status='succeeded' THEN 'succeeded' ELSE 'dead_letter' END
+		AND d.lock_token IS NULL AND d.locked_until IS NULL AND d.next_retry_at IS NULL
+		AND o.status='closed' AND o.lock_token IS NULL AND o.locked_until IS NULL
+		AND d.xmin=a.xmin AND d.xmin=o.xmin
+		AND d.generation=1 AND a.attempt_number=1 AND a.status=$2
+		AND a.completed_at>=a.started_at AND a.duration_ms>=0
+		AND a.http_status_code IS NOT DISTINCT FROM NULLIF($3::int,0)
+		AND a.error_message IS NOT DISTINCT FROM NULLIF($4::text,'')
+		AND COALESCE(octet_length(a.response_body),0)<=64
+		AND ($3::int IN (0,204) OR COALESCE(octet_length(a.response_body),0)>0)
+		AND COALESCE(a.response_body,'') NOT LIKE '%must-not-persist%'
+		AND (SELECT count(*) FROM delivery_attempts WHERE delivery_id=d.id)=1
+		FROM outbox_events o JOIN event_deliveries d ON d.id=o.delivery_id AND d.generation=o.generation
+		JOIN delivery_attempts a ON a.delivery_id=d.id AND a.generation=d.generation
+		WHERE o.id=$1`, id, status, code, kind).Scan(&deliveryID, &complete)
+	if err != nil || !complete {
+		t.Fatalf("投递 %s 的尝试、投递或任务终态错误，期望 %s / %d / %s，错误 %v", id, status, code, kind, err)
+	}
+	return deliveryID
+}
+
+// blockedWebhook 用生产网络策略拒绝本地地址，并验证先完成的消费者可阻止 Relay 迟到确认和重新发布。
+func (c consumerFixture) blockedWebhook(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	// 即使策略回归也只会访问当前测试进程自己的临时端点。
+	local := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("生产 Dispatcher 不允许访问本地地址")
+	}))
+	t.Cleanup(local.Close)
+	c.webhookTarget(ctx, t, local.URL)
+	row, task := c.enqueueLeased(ctx, t, "webhook-blocked")
+	c.startWebhookConsumer(t, dispatcher.New(2*time.Second, 64))
+	c.waitConsumerTask(ctx, t, task.OutboxID, asynq.TaskStateCompleted)
+	assertStaleLease(ctx, t, repo.New(c.pool), row)
+	c.checkWebhookResult(ctx, t, task.OutboxID, "failed", "blocked_target", 0)
+}

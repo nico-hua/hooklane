@@ -65,7 +65,8 @@ func newOrgFixture(t *testing.T) orgFixture {
 			filepath.Join(schema, "projects.sql"), filepath.Join(schema, "endpoints.sql"),
 			filepath.Join(schema, "subscriptions.sql"), filepath.Join(schema, "events.sql"),
 			filepath.Join(schema, "event_deliveries.sql"), filepath.Join(schema, "api_keys.sql"),
-			filepath.Join(schema, "outbox_events.sql"), filepath.Join(schema, "delivery_leases.sql")),
+			filepath.Join(schema, "outbox_events.sql"), filepath.Join(schema, "delivery_leases.sql"),
+			filepath.Join(schema, "delivery_attempts.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {

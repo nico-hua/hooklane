@@ -13,21 +13,24 @@ import (
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
 
 type config struct {
-	db              postgres.Config
-	redis           queue.Config
-	relay           producer.Config
-	recovery        recovery.Config
-	relayEnabled    bool
-	consumerEnabled bool
-	recoveryEnabled bool
-	concurrency     int
-	leaseDuration   time.Duration
-	taskTimeout     time.Duration
+	db               postgres.Config
+	redis            queue.Config
+	relay            producer.Config
+	recovery         recovery.Config
+	relayEnabled     bool
+	consumerEnabled  bool
+	recoveryEnabled  bool
+	concurrency      int
+	leaseDuration    time.Duration
+	taskTimeout      time.Duration
+	httpTimeout      time.Duration
+	responseMaxBytes int
 }
 
 // loadConfig 读取 Worker 的数据库、队列和调度参数，启动时不依赖 Redis 在线或 API 签名密钥。
@@ -91,6 +94,14 @@ func loadConfig() (config, error) {
 	if err := consumer.ValidateConfig(concurrency, lease, timeout); err != nil {
 		return config{}, err
 	}
+	httpTimeout, err := time.ParseDuration(envconfig.Or("DELIVERY_HTTP_TIMEOUT", "10s"))
+	if err != nil || httpTimeout < time.Millisecond || httpTimeout > timeout-executor.WriteReserve {
+		return config{}, errors.New("DELIVERY_HTTP_TIMEOUT 至少为 1ms，且必须比任务超时至少短 1s")
+	}
+	responseMaxBytes, err := strconv.Atoi(envconfig.Or("DELIVERY_RESPONSE_MAX_BYTES", "4096"))
+	if err != nil || responseMaxBytes < 1 || responseMaxBytes > 64<<10 {
+		return config{}, errors.New("DELIVERY_RESPONSE_MAX_BYTES 必须在 1 到 65536 之间")
+	}
 	recoveryEnabled, err := strconv.ParseBool(envconfig.Or("DELIVERY_RECOVERY_ENABLED", "false"))
 	if err != nil {
 		return config{}, errors.New("DELIVERY_RECOVERY_ENABLED 必须是布尔值")
@@ -100,16 +111,18 @@ func loadConfig() (config, error) {
 		return config{}, err
 	}
 	return config{
-		db:              db,
-		redis:           queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
-		relay:           relay,
-		recovery:        recoveryCfg,
-		relayEnabled:    relayEnabled,
-		consumerEnabled: consumerEnabled,
-		recoveryEnabled: recoveryEnabled,
-		concurrency:     concurrency,
-		leaseDuration:   lease,
-		taskTimeout:     timeout,
+		db:               db,
+		redis:            queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
+		relay:            relay,
+		recovery:         recoveryCfg,
+		relayEnabled:     relayEnabled,
+		consumerEnabled:  consumerEnabled,
+		recoveryEnabled:  recoveryEnabled,
+		concurrency:      concurrency,
+		leaseDuration:    lease,
+		taskTimeout:      timeout,
+		httpTimeout:      httpTimeout,
+		responseMaxBytes: responseMaxBytes,
 	}, nil
 }
 

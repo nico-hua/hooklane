@@ -57,3 +57,58 @@ func TestDeliveryLeaseUpgrade(t *testing.T) {
 		t.Fatalf("应拒绝无效代次，实际错误 %v", err)
 	}
 }
+
+// TestAttemptSchemaUpgrade 模拟已有投递的旧库，验证建表可重复执行，尝试序号与代次各自唯一。
+func TestAttemptSchemaUpgrade(t *testing.T) {
+	f := newOrgFixture(t)
+	ctx := t.Context()
+	script, err := os.ReadFile(filepath.Join("..", "sql", "schema", "delivery_attempts.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	_, err = conn.Exec(ctx, `CREATE SCHEMA old_volume;
+		SET search_path TO old_volume;
+		CREATE TABLE event_deliveries (id uuid PRIMARY KEY, status text NOT NULL);
+		INSERT INTO event_deliveries VALUES (gen_random_uuid(), 'pending')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	err = conn.QueryRow(ctx, `INSERT INTO delivery_attempts(delivery_id, generation, attempt_number)
+		SELECT id, 3, 1 FROM event_deliveries RETURNING id::text`).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	var retained bool
+	err = conn.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(a.id=$1 AND a.status='processing'
+		AND a.generation=3 AND a.attempt_number=1 AND d.status='pending')
+		AND to_regclass('delivery_attempts_delivery_started_idx') IS NOT NULL
+		FROM delivery_attempts a JOIN event_deliveries d ON d.id=a.delivery_id`, id).Scan(&retained)
+	if err != nil || !retained {
+		t.Fatalf("重复升级未保留原有投递、尝试及索引，错误 %v", err)
+	}
+	for _, tc := range []struct {
+		generation, number int
+		code               string
+	}{
+		{3, 2, "23505"}, {4, 1, "23505"}, {0, 2, "23514"}, {4, 0, "23514"},
+	} {
+		_, err := conn.Exec(ctx, `INSERT INTO delivery_attempts(delivery_id, generation, attempt_number)
+			SELECT id, $1, $2 FROM event_deliveries`, tc.generation, tc.number)
+		var dbErr *pgconn.PgError
+		if !errors.As(err, &dbErr) || dbErr.Code != tc.code {
+			t.Fatalf("代次 %d、序号 %d 应触发 %s，实际错误 %v", tc.generation, tc.number, tc.code, err)
+		}
+	}
+}

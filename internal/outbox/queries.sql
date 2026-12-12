@@ -77,7 +77,14 @@ WHERE id = sqlc.arg(id) AND delivery_id = sqlc.arg(delivery_id)
   AND generation = sqlc.arg(generation) AND status = 'published'
   AND published_at = sqlc.arg(published_at) AND publish_attempts = sqlc.arg(publish_attempts);
 
--- name: CloseExpiredOutboxes :execrows
+-- name: LockExecutionOutbox :one
+-- 消费者可能先于发布确认完成，或在入队结果不明时遇到已释放的发布租约。
+SELECT id FROM outbox_events
+WHERE delivery_id = sqlc.arg(delivery_id) AND generation = sqlc.arg(generation)
+  AND status IN ('ready', 'leased', 'published')
+FOR UPDATE;
+
+-- name: CloseOutboxes :execrows
 -- 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
 UPDATE outbox_events
 SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()

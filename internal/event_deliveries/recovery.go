@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
 )
@@ -41,7 +42,10 @@ func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled,
 			params.LockTokens[i], params.Deadlines[i] = row.LockToken, row.LockedUntil
 		}
 
-		n, err := outboxes.CloseExpiredOutboxes(ctx, oldIDs)
+		if err := deliveryattempts.Interrupt(ctx, tx, params.DeliveryIds); err != nil {
+			return err
+		}
+		n, err := outboxes.CloseOutboxes(ctx, oldIDs)
 		if err != nil {
 			return err
 		}

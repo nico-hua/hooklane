@@ -12,19 +12,21 @@ import (
 	"syscall"
 
 	"github.com/nico-hua/hooklane/database/postgres"
+	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
+	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
 
-// main 监听退出信号。正式投递执行器接入前，保持消费者关闭。
+// main 监听退出信号，只有显式开启消费时才装配真实 HTTP 执行器。
 func main() {
 	// 拒绝未知选项，避免旧的运维命令意外启动常驻进程。
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, logger, nil)
+	err := run(ctx, logger, newHTTPExecutor)
 	stop()
 	if err != nil {
 		logger.Error("Worker 退出", "error", err)
@@ -33,8 +35,16 @@ func main() {
 	logger.Info("Worker 已停止")
 }
 
+type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, func())
+
+// newHTTPExecutor 为整个进程创建一个 HTTP 连接池，消费者退出后由 Worker 释放空闲连接。
+func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func()) {
+	client := dispatcher.New(cfg.httpTimeout, cfg.responseMaxBytes)
+	return executor.New(service, client), client.CloseIdleConnections
+}
+
 // run 按启用的组件装配依赖，启动失败或在途任务全部退出后释放连接池。
-func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (err error) {
+func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory) (err error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -42,7 +52,7 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 	if !cfg.relayEnabled && !cfg.consumerEnabled && !cfg.recoveryEnabled {
 		return errors.New("Worker 至少需要启用 Relay、消费者或故障恢复中的一项")
 	}
-	if cfg.consumerEnabled && executor == nil {
+	if cfg.consumerEnabled && buildExecutor == nil {
 		return errors.New("尚未装配投递执行器，无法启用消费者")
 	}
 
@@ -79,15 +89,19 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 			}
 		}()
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
-
 	var server *consumer.Server
 	if cfg.consumerEnabled {
-		handler, err := consumer.NewHandler(eventdeliveries.NewService(pool), executor, cfg.leaseDuration, cfg.taskTimeout, logger)
+		service := eventdeliveries.NewService(pool)
+		exec, closeIdle := buildExecutor(service, cfg)
+		if closeIdle != nil {
+			defer closeIdle()
+		}
+		handler, err := consumer.NewHandler(service, exec, cfg.leaseDuration, cfg.taskTimeout, logger)
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		server, err = consumer.NewServer(cfg.redis, cfg.concurrency, cfg.taskTimeout, handler)
 		if err != nil {
@@ -98,6 +112,8 @@ func run(ctx context.Context, logger *slog.Logger, executor consumer.Executor) (
 			return err
 		}
 		logger.Info("投递消费者已启动", "concurrency", cfg.concurrency)
+	} else if ctx.Err() != nil {
+		return nil
 	}
 
 	var wg sync.WaitGroup

@@ -36,6 +36,35 @@ WHERE d.id = sqlc.arg(delivery_id) AND d.status = 'pending' AND d.generation = s
   AND o.status IN ('leased', 'published')
 RETURNING d.*;
 
+-- name: LockExecution :one
+-- 先取得行锁，再读取数据库实时时钟，防止排队等锁期间执行权已失效。
+WITH locked AS MATERIALIZED (
+    SELECT id, status, generation, lock_token, locked_until
+    FROM event_deliveries WHERE id = sqlc.arg(delivery_id)
+    FOR UPDATE
+)
+SELECT id FROM locked
+WHERE status = 'processing' AND generation = sqlc.arg(generation)
+  AND lock_token = sqlc.arg(lock_token) AND locked_until > clock_timestamp();
+
+-- name: GetExecutionEvent :one
+-- 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。
+SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE d.id = sqlc.arg(delivery_id);
+
+-- name: FinishDelivery :execrows
+-- 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
+UPDATE event_deliveries
+SET status = sqlc.arg(final_status), lock_token = NULL, locked_until = NULL,
+    next_retry_at = NULL, updated_at = clock_timestamp()
+WHERE id = sqlc.arg(delivery_id) AND status = 'processing'
+  AND generation = sqlc.arg(generation) AND lock_token = sqlc.arg(lock_token)
+  AND locked_until > clock_timestamp();
+
 -- name: LockPendingDelivery :one
 -- 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。
 SELECT id FROM event_deliveries

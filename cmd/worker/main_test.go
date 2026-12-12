@@ -5,9 +5,12 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/worker/consumer"
 )
 
-// TestRunRequiresExecutor 验证正式入口未注入执行器时，即使显式开启消费也会拒绝启动。
+// TestRunRequiresExecutor 验证缺少执行器工厂时，即使显式开启消费也会拒绝启动。
 func TestRunRequiresExecutor(t *testing.T) {
 	workerEnv(t)
 	logger := slog.New(slog.DiscardHandler)
@@ -19,6 +22,30 @@ func TestRunRequiresExecutor(t *testing.T) {
 		if err := run(ctx, logger, nil); err == nil || !strings.Contains(err.Error(), "执行器") {
 			t.Errorf("Relay 开关为 %s 时未在启动前拒绝缺失执行器的配置", enabled)
 		}
+	}
+}
+
+// TestRunHTTPExecutor 在连接队列前取消进程，验证正式执行器可以装配，注入空执行器仍被拒绝并释放资源。
+func TestRunHTTPExecutor(t *testing.T) {
+	workerEnv(t)
+	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+	logger := slog.New(slog.DiscardHandler)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, enabled := range []string{"true", "false"} {
+		t.Setenv("OUTBOX_RELAY_ENABLED", enabled)
+		if err := run(ctx, logger, newHTTPExecutor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := false
+	// 模拟初始化中途未取得可用执行器的情况。
+	err := run(ctx, logger, func(*eventdeliveries.Service, config) (consumer.Executor, func()) {
+		// 即使 Handler 构建失败，也应清理已经分配的资源。
+		return nil, func() { closed = true }
+	})
+	if err == nil || !strings.Contains(err.Error(), "执行器") || !closed {
+		t.Fatal("空执行器未被拒绝或启动失败后未清理资源")
 	}
 }
 

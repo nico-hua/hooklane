@@ -12,6 +12,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -32,6 +33,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -52,6 +54,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -72,6 +75,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -92,6 +96,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -112,6 +117,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
@@ -132,6 +138,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/subscriptions/queries.sql
     gen:
       go:
@@ -152,6 +159,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/events/queries.sql
     gen:
       go:
@@ -172,6 +180,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/event_deliveries/queries.sql
     gen:
       go:
@@ -192,6 +201,7 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/api_keys/queries.sql
     gen:
       go:
@@ -212,11 +222,33 @@ sql:
       - sql/schema/api_keys.sql
       - sql/schema/outbox_events.sql
       - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
     queries: internal/outbox/queries.sql
     gen:
       go:
         package: repo
         out: internal/outbox/repo
+        sql_package: pgx/v5
+        emit_interface: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema:
+      - sql/schema/users.sql
+      - sql/schema/organisations.sql
+      - sql/schema/projects.sql
+      - sql/schema/endpoints.sql
+      - sql/schema/subscriptions.sql
+      - sql/schema/events.sql
+      - sql/schema/event_deliveries.sql
+      - sql/schema/api_keys.sql
+      - sql/schema/outbox_events.sql
+      - sql/schema/delivery_leases.sql
+      - sql/schema/delivery_attempts.sql
+    queries: internal/delivery_attempts/queries.sql
+    gen:
+      go:
+        package: repo
+        out: internal/delivery_attempts/repo
         sql_package: pgx/v5
         emit_interface: true
         omit_unused_structs: true

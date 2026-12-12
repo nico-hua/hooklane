@@ -15,11 +15,17 @@ type Querier interface {
 	ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (EventDelivery, error)
 	CountDeliveries(ctx context.Context, arg CountDeliveriesParams) (int64, error)
 	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error)
+	// 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
+	FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (int64, error)
+	// 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。
+	GetExecutionEvent(ctx context.Context, deliveryID pgtype.UUID) (GetExecutionEventRow, error)
 	GetVisibleDelivery(ctx context.Context, arg GetVisibleDeliveryParams) (GetVisibleDeliveryRow, error)
 	GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDParams) (pgtype.UUID, error)
 	ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]ListDeliveriesRow, error)
 	// 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
 	LockDelivery(ctx context.Context, arg LockDeliveryParams) (LockDeliveryRow, error)
+	// 先取得行锁，再读取数据库实时时钟，防止排队等锁期间执行权已失效。
+	LockExecution(ctx context.Context, arg LockExecutionParams) (pgtype.UUID, error)
 	// 先按执行租约到期顺序锁投递，再锁同代 Outbox。两步都跳过竞争中的行。
 	LockExpiredDeliveries(ctx context.Context, batchSize int32) ([]LockExpiredDeliveriesRow, error)
 	// 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。

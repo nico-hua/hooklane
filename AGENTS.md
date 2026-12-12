@@ -31,6 +31,7 @@
 - 以 `go run ./cmd/worker` 启动 Worker。`cmd/worker/` 负责读取配置、装配组件和优雅停机。Worker 和 API 共用 `internal/common/envconfig/` 的数据库配置读取逻辑，各自持有连接池。默认只启动 Relay，启用消费者必须装配执行器。
 - `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。三个 Worker 组件相互独立，共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
 - `internal/worker/recovery/` 默认关闭，分别扫描已发布但仍待领取的投递和执行租约已过期的投递。事务外核验 Redis，事务内先锁投递再锁 Outbox。任务丢失时重置同代 Outbox，执行租约过期时原子关闭旧代、推进投递代次并创建新任务。恢复后统一由 Relay 发布。
+- `internal/worker/executor/` 在尝试提交后调用 `internal/dispatcher/`，HTTP 期间不持有事务。执行结果与恢复流程均按 Delivery → Outbox → Attempt 加锁，回写以数据库实时时钟核验执行权。`internal/delivery_attempts/` 只保存脱敏摘要，尝试序号独立于调度代次。真实消费默认关闭，本地验收通过隔离队列和测试拨号访问 httptest。
 - `api/router.go` 的 `NewRouter` 组装 Gin Engine、版本前缀、后台 JWT 和外部 API Key 两个独立鉴权分组。各模块在自己的 `router.go` 注册相对路径，完整 HTTP 链路的测试复用生产路由入口。
 - `internal/` 下的 `users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/`、`endpoints/`、`subscriptions/`、`api_keys/`、`events/`、`event_deliveries/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。用户认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。
 - 按 `sqlc.yaml` 的配置从 `sql/schema/` 与模块查询生成各自的 `repo/`。使用固定版本的 [sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)。跨模块写入由发起用例持有事务，各模块 repo 绑定同一 `pgx.Tx`。

@@ -118,6 +118,67 @@ func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesPara
 	return items, nil
 }
 
+const finishDelivery = `-- name: FinishDelivery :execrows
+UPDATE event_deliveries
+SET status = $1, lock_token = NULL, locked_until = NULL,
+    next_retry_at = NULL, updated_at = clock_timestamp()
+WHERE id = $2 AND status = 'processing'
+  AND generation = $3 AND lock_token = $4
+  AND locked_until > clock_timestamp()
+`
+
+type FinishDeliveryParams struct {
+	FinalStatus string
+	DeliveryID  pgtype.UUID
+	Generation  int32
+	LockToken   pgtype.UUID
+}
+
+// 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
+func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishDelivery,
+		arg.FinalStatus,
+		arg.DeliveryID,
+		arg.Generation,
+		arg.LockToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getExecutionEvent = `-- name: GetExecutionEvent :one
+SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE d.id = $1
+`
+
+type GetExecutionEventRow struct {
+	EventID   pgtype.UUID
+	EventType string
+	Data      []byte
+	CreatedAt pgtype.Timestamptz
+	TargetUrl string
+}
+
+// 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。
+func (q *Queries) GetExecutionEvent(ctx context.Context, deliveryID pgtype.UUID) (GetExecutionEventRow, error) {
+	row := q.db.QueryRow(ctx, getExecutionEvent, deliveryID)
+	var i GetExecutionEventRow
+	err := row.Scan(
+		&i.EventID,
+		&i.EventType,
+		&i.Data,
+		&i.CreatedAt,
+		&i.TargetUrl,
+	)
+	return i, err
+}
+
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one
 SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, ep.name AS endpoint_name
 FROM event_deliveries AS d
@@ -301,6 +362,31 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 		&i.LeaseActive,
 	)
 	return i, err
+}
+
+const lockExecution = `-- name: LockExecution :one
+WITH locked AS MATERIALIZED (
+    SELECT id, status, generation, lock_token, locked_until
+    FROM event_deliveries WHERE id = $3
+    FOR UPDATE
+)
+SELECT id FROM locked
+WHERE status = 'processing' AND generation = $1
+  AND lock_token = $2 AND locked_until > clock_timestamp()
+`
+
+type LockExecutionParams struct {
+	Generation int32
+	LockToken  pgtype.UUID
+	DeliveryID pgtype.UUID
+}
+
+// 先取得行锁，再读取数据库实时时钟，防止排队等锁期间执行权已失效。
+func (q *Queries) LockExecution(ctx context.Context, arg LockExecutionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockExecution, arg.Generation, arg.LockToken, arg.DeliveryID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockExpiredDeliveries = `-- name: LockExpiredDeliveries :many

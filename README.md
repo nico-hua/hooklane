@@ -16,7 +16,9 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。
 
-**当前部署默认只发布任务。** 正式入口尚未提供 HTTP 执行器，投递保持 `pending`，不会访问目标 URL。可单独启用[故障恢复](docs/本地开发.md#启用投递故障恢复)，核验并补发丢失或已归档的任务，为执行租约过期的投递创建新一代任务。已有卷请先[补齐投递租约和恢复索引](docs/本地开发.md#初始化或升级数据库)，再更新服务。
+**默认只发布任务。** 设置 `DELIVERY_CONSUMER_ENABLED=true` 后，Worker 会向投递创建时保存的公网目标地址发送 HTTP POST，并在 `delivery_attempts` 中记录每次尝试。开启前请核对已有积压任务的地址和数据。已有卷需先[升级数据库](docs/本地开发.md#初始化或升级数据库)。
+
+首次体验建议运行[隔离投递测试](docs/本地开发.md#验证-webhook-投递)，无需开启开发队列消费。HTTP 失败暂不自动重试。[故障恢复](docs/本地开发.md#启用投递故障恢复)可独立开启，用于补发丢失的队列任务或接管中断的执行。
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
@@ -92,6 +94,9 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
 | `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
+| `internal/worker/executor/` | 在准备尝试和提交结果两个事务之间发起一次投递 |
+| `internal/dispatcher/` | 公网地址校验、Webhook 请求、超时控制与响应脱敏 |
+| `internal/delivery_attempts/` | 记录每次尝试的序号、状态、耗时、响应码及摘要 |
 | `internal/worker/recovery/` | 核验待投递任务的队列状态，恢复丢失的任务和过期的执行租约 |
 | `internal/queue/` | Worker 组件共用的 Redis 配置、任务协议和队列重试上限 |
 | `internal/queue/inspection/` | 生产者与故障恢复共用的 Asynq Inspector 超时控制和任务内容核验 |

@@ -18,6 +18,7 @@ func workerEnv(t *testing.T) {
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
+		"DELIVERY_HTTP_TIMEOUT", "DELIVERY_RESPONSE_MAX_BYTES",
 		"DELIVERY_RECOVERY_ENABLED", "DELIVERY_RECOVERY_INTERVAL",
 		"DELIVERY_RECOVERY_BATCH_SIZE", "DELIVERY_PENDING_TIMEOUT",
 	} {
@@ -44,7 +45,8 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal("Relay 默认配置错误")
 	}
 	if !cfg.relayEnabled || cfg.consumerEnabled || cfg.concurrency != 10 ||
-		cfg.leaseDuration != 30*time.Second || cfg.taskTimeout != 15*time.Second {
+		cfg.leaseDuration != 30*time.Second || cfg.taskTimeout != 15*time.Second ||
+		cfg.httpTimeout != 10*time.Second || cfg.responseMaxBytes != 4096 {
 		t.Fatal("Worker 默认开关或消费配置错误")
 	}
 	if cfg.recoveryEnabled || cfg.recovery != (recovery.Config{
@@ -68,6 +70,8 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("WORKER_CONCURRENCY", "7")
 	t.Setenv("DELIVERY_LEASE_DURATION", "16s")
 	t.Setenv("DELIVERY_TASK_TIMEOUT", "11s")
+	t.Setenv("DELIVERY_HTTP_TIMEOUT", "9s")
+	t.Setenv("DELIVERY_RESPONSE_MAX_BYTES", "512")
 	cfg, err = loadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +87,8 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal("Relay 配置未生效")
 	}
 	if cfg.relayEnabled || !cfg.consumerEnabled || cfg.concurrency != 7 ||
-		cfg.leaseDuration != 16*time.Second || cfg.taskTimeout != 11*time.Second {
+		cfg.leaseDuration != 16*time.Second || cfg.taskTimeout != 11*time.Second ||
+		cfg.httpTimeout != 9*time.Second || cfg.responseMaxBytes != 512 {
 		t.Fatal("消费者独立运行配置未生效")
 	}
 }
@@ -122,6 +127,10 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"OUTBOX_RELAY_ENABLED", "secret"}, {"DELIVERY_CONSUMER_ENABLED", "secret"},
 		{"WORKER_CONCURRENCY", "secret"}, {"WORKER_CONCURRENCY", "0"}, {"WORKER_CONCURRENCY", "129"},
 		{"DELIVERY_TASK_TIMEOUT", "secret"}, {"DELIVERY_TASK_TIMEOUT", "0s"},
+		{"DELIVERY_HTTP_TIMEOUT", "secret"}, {"DELIVERY_HTTP_TIMEOUT", "0s"},
+		{"DELIVERY_HTTP_TIMEOUT", "15s"}, {"DELIVERY_HTTP_TIMEOUT", "14001ms"},
+		{"DELIVERY_RESPONSE_MAX_BYTES", "secret"}, {"DELIVERY_RESPONSE_MAX_BYTES", "0"},
+		{"DELIVERY_RESPONSE_MAX_BYTES", "65537"},
 		{"DELIVERY_LEASE_DURATION", "secret"}, {"DELIVERY_LEASE_DURATION", "15s"},
 		{"DELIVERY_LEASE_DURATION", "19999ms"}, {"DELIVERY_LEASE_DURATION", "25h"},
 		{"DELIVERY_RECOVERY_ENABLED", "secret"},

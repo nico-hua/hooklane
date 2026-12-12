@@ -76,15 +76,15 @@ func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsPa
 	return items, nil
 }
 
-const closeExpiredOutboxes = `-- name: CloseExpiredOutboxes :execrows
+const closeOutboxes = `-- name: CloseOutboxes :execrows
 UPDATE outbox_events
 SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
 WHERE id = ANY($1::uuid[]) AND status IN ('ready', 'leased', 'published')
 `
 
 // 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
-func (q *Queries) CloseExpiredOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, closeExpiredOutboxes, outboxIds)
+func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, closeOutboxes, outboxIds)
 	if err != nil {
 		return 0, err
 	}
@@ -202,6 +202,26 @@ func (q *Queries) ListPendingPublications(ctx context.Context, arg ListPendingPu
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockExecutionOutbox = `-- name: LockExecutionOutbox :one
+SELECT id FROM outbox_events
+WHERE delivery_id = $1 AND generation = $2
+  AND status IN ('ready', 'leased', 'published')
+FOR UPDATE
+`
+
+type LockExecutionOutboxParams struct {
+	DeliveryID pgtype.UUID
+	Generation int32
+}
+
+// 消费者可能先于发布确认完成，或在入队结果不明时遇到已释放的发布租约。
+func (q *Queries) LockExecutionOutbox(ctx context.Context, arg LockExecutionOutboxParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockExecutionOutbox, arg.DeliveryID, arg.Generation)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const markOutboxPublished = `-- name: MarkOutboxPublished :execrows
