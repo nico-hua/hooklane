@@ -17,7 +17,7 @@ func (f orgFixture) initialOutbox(ctx context.Context, t *testing.T, event event
 	// 以事件为起点保留零匹配场景。事务内的 now() 相同，能同时核对三张表的时间默认值。
 	err := f.pool.QueryRow(ctx, `SELECT count(DISTINCT d.id),
 		count(DISTINCT o.delivery_id) FILTER (
-			WHERE d.status='pending' AND o.generation=1 AND o.status='ready'
+			WHERE d.status='pending' AND d.retry_count=0 AND o.generation=1 AND o.status='ready'
 			AND d.generation=o.generation AND d.lock_token IS NULL AND d.locked_until IS NULL AND d.next_retry_at IS NULL
 			AND o.publish_attempts=0 AND o.last_error IS NULL AND o.published_at IS NULL
 			AND o.lock_token IS NULL AND o.locked_until IS NULL

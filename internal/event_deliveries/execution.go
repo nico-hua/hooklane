@@ -26,30 +26,37 @@ type Execution struct {
 
 var errLeaseLost = errors.New("投递执行权已失效")
 
-// checkLease 锁定投递，以数据库时钟识别旧执行权。写入被跳过时亦可用于区分过期和异常。
-func checkLease(ctx context.Context, tx pgx.Tx, id pgtype.UUID, lease Lease) error {
-	_, err := repo.New(tx).LockExecution(ctx, repo.LockExecutionParams{
+// checkLease 锁定投递并读取已安排的业务重试次数，以数据库实时时钟识别过期的执行权。
+func checkLease(ctx context.Context, tx pgx.Tx, id pgtype.UUID, lease Lease) (int32, error) {
+	count, err := repo.New(tx).LockExecution(ctx, repo.LockExecutionParams{
 		DeliveryID: id, Generation: lease.Generation, LockToken: lease.LockToken,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errLeaseLost
+		return 0, errLeaseLost
 	}
-	return err
+	return count, err
+}
+
+type executionLock struct {
+	deliveryID, outboxID pgtype.UUID
+	retryCount           int32
 }
 
 // lockExecution 两个短事务均先锁投递并核验实时租约，再锁同代调度，最后才允许写入尝试。
-func lockExecution(ctx context.Context, tx pgx.Tx, lease Lease) (pgtype.UUID, pgtype.UUID, error) {
-	var id pgtype.UUID
-	if err := id.Scan(lease.Delivery.ID); err != nil {
-		return id, pgtype.UUID{}, err
+func lockExecution(ctx context.Context, tx pgx.Tx, lease Lease) (executionLock, error) {
+	var locked executionLock
+	if err := locked.deliveryID.Scan(lease.Delivery.ID); err != nil {
+		return locked, err
 	}
-	if err := checkLease(ctx, tx, id, lease); err != nil {
-		return id, pgtype.UUID{}, err
+	var err error
+	locked.retryCount, err = checkLease(ctx, tx, locked.deliveryID, lease)
+	if err != nil {
+		return locked, err
 	}
-	outboxID, err := outboxrepo.New(tx).LockExecutionOutbox(ctx, outboxrepo.LockExecutionOutboxParams{
-		DeliveryID: id, Generation: lease.Generation,
+	locked.outboxID, err = outboxrepo.New(tx).LockExecutionOutbox(ctx, outboxrepo.LockExecutionOutboxParams{
+		DeliveryID: locked.deliveryID, Generation: lease.Generation,
 	})
-	return id, outboxID, err
+	return locked, err
 }
 
 // StartExecution 在投递行锁内分配尝试序号。重复或失去执行权时返回 false，只有提交成功才允许发送。
@@ -57,10 +64,11 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 	var item Execution
 	// 使用数据库当前关联关系和历史地址，忽略调用方传入的业务字段。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		id, _, err := lockExecution(ctx, tx, lease)
+		locked, err := lockExecution(ctx, tx, lease)
 		if err != nil {
 			return err
 		}
+		id := locked.deliveryID
 		event, err := repo.New(tx).GetExecutionEvent(ctx, id)
 		if err != nil {
 			return err
@@ -78,7 +86,7 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 			if err != nil || exists {
 				return err
 			}
-			if err := checkLease(ctx, tx, id, lease); err != nil {
+			if _, err := checkLease(ctx, tx, id, lease); err != nil {
 				return err
 			}
 			return errors.New("未创建投递尝试")
@@ -104,33 +112,33 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 
 // FinishExecution 把尝试、投递和调度一起提交。旧执行者即使收到成功响应也不能覆盖新代次。
 func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pgtype.UUID, result deliveryattempts.Result) error {
+	var saved repo.FinishDeliveryRow
 	// 若更新尝试期间租约过期，必须先回滚本事务，再向消费者报告幂等结束。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		id, outboxID, err := lockExecution(ctx, tx, lease)
+		locked, err := lockExecution(ctx, tx, lease)
 		if err != nil {
 			return err
 		}
+		id := locked.deliveryID
 		if err := deliveryattempts.Finish(ctx, tx, attemptID, id, lease.Generation, result); err != nil {
 			return err
 		}
-		status := "dead_letter"
-		if result.Status == "succeeded" {
-			status = "succeeded"
-		}
-		n, err := repo.New(tx).FinishDelivery(ctx, repo.FinishDeliveryParams{
+		status, delay := s.retry.next(result, locked.retryCount)
+		saved, err = repo.New(tx).FinishDelivery(ctx, repo.FinishDeliveryParams{
 			DeliveryID: id, Generation: lease.Generation, LockToken: lease.LockToken, FinalStatus: status,
+			RetryDelay: pgtype.Interval{Microseconds: delay.Microseconds(), Valid: delay > 0},
 		})
-		if err != nil {
-			return err
-		}
-		if n != 1 {
+		if errors.Is(err, pgx.ErrNoRows) {
 			// 有效租约下零行更新属于写入故障，不能与正常的租约到期混淆。
-			if err := checkLease(ctx, tx, id, lease); err != nil {
+			if _, err := checkLease(ctx, tx, id, lease); err != nil {
 				return err
 			}
 			return errors.New("未更新当前投递状态")
 		}
-		n, err = outboxrepo.New(tx).CloseOutboxes(ctx, []pgtype.UUID{outboxID})
+		if err != nil {
+			return err
+		}
+		n, err := outboxrepo.New(tx).CloseOutboxes(ctx, []pgtype.UUID{locked.outboxID})
 		if err != nil {
 			return err
 		}
@@ -144,6 +152,11 @@ func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pg
 	}
 	if err != nil {
 		return fmt.Errorf("提交投递结果: %w", err)
+	}
+	if saved.NextRetryAt.Valid {
+		s.logger.InfoContext(ctx, "已安排投递重试", "delivery_id", lease.Delivery.ID,
+			"generation", lease.Generation, "retry_count", saved.RetryCount, "next_retry_at", saved.NextRetryAt.Time,
+			"reason", result.ErrorMessage, "http_status", result.HTTPStatusCode)
 	}
 	return nil
 }

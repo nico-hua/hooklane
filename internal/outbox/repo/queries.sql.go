@@ -91,6 +91,40 @@ func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (i
 	return result.RowsAffected(), nil
 }
 
+const createNextOutboxes = `-- name: CreateNextOutboxes :many
+INSERT INTO outbox_events (delivery_id, generation)
+SELECT id, generation FROM event_deliveries
+WHERE id = ANY($1::uuid[]) AND status = 'pending'
+RETURNING id, delivery_id, generation
+`
+
+type CreateNextOutboxesRow struct {
+	ID         pgtype.UUID
+	DeliveryID pgtype.UUID
+	Generation int32
+}
+
+// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
+func (q *Queries) CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateNextOutboxesRow, error) {
+	rows, err := q.db.Query(ctx, createNextOutboxes, deliveryIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CreateNextOutboxesRow
+	for rows.Next() {
+		var i CreateNextOutboxesRow
+		if err := rows.Scan(&i.ID, &i.DeliveryID, &i.Generation); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createOutboxEvents = `-- name: CreateOutboxEvents :execrows
 INSERT INTO outbox_events (delivery_id)
 SELECT unnest($1::uuid[])
@@ -102,40 +136,6 @@ func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.U
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const createRecoveryOutboxes = `-- name: CreateRecoveryOutboxes :many
-INSERT INTO outbox_events (delivery_id, generation)
-SELECT id, generation FROM event_deliveries
-WHERE id = ANY($1::uuid[]) AND status = 'pending'
-RETURNING id, delivery_id, generation
-`
-
-type CreateRecoveryOutboxesRow struct {
-	ID         pgtype.UUID
-	DeliveryID pgtype.UUID
-	Generation int32
-}
-
-// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
-func (q *Queries) CreateRecoveryOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateRecoveryOutboxesRow, error) {
-	rows, err := q.db.Query(ctx, createRecoveryOutboxes, deliveryIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CreateRecoveryOutboxesRow
-	for rows.Next() {
-		var i CreateRecoveryOutboxesRow
-		if err := rows.Scan(&i.ID, &i.DeliveryID, &i.Generation); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listPendingPublications = `-- name: ListPendingPublications :many

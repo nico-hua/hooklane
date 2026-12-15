@@ -31,7 +31,7 @@ func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointse
 	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets}
 }
 
-// Execute 先提交尝试再发送。只要终态已持久化，即使对端返回失败也正常确认队列任务。
+// Execute 先提交尝试再发送。只要终态或重试计划已持久化，就正常确认本代队列任务。
 func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) error {
 	work := ctx
 	if deadline, ok := ctx.Deadline(); ok {

@@ -22,4 +22,5 @@ type EventDelivery struct {
 	LockedUntil     pgtype.Timestamptz
 	NextRetryAt     pgtype.Timestamptz
 	SigningSecretID pgtype.UUID
+	RetryCount      int32
 }

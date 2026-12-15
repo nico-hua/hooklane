@@ -40,11 +40,11 @@ RETURNING d.*;
 -- name: LockExecution :one
 -- 先取得行锁，再读取数据库实时时钟，防止排队等锁期间执行权已失效。
 WITH locked AS MATERIALIZED (
-    SELECT id, status, generation, lock_token, locked_until
+    SELECT retry_count, status, generation, lock_token, locked_until
     FROM event_deliveries WHERE id = sqlc.arg(delivery_id)
     FOR UPDATE
 )
-SELECT id FROM locked
+SELECT retry_count FROM locked
 WHERE status = 'processing' AND generation = sqlc.arg(generation)
   AND lock_token = sqlc.arg(lock_token) AND locked_until > clock_timestamp();
 
@@ -57,14 +57,37 @@ JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
 JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
 WHERE d.id = sqlc.arg(delivery_id);
 
--- name: FinishDelivery :execrows
+-- name: FinishDelivery :one
 -- 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
 UPDATE event_deliveries
 SET status = sqlc.arg(final_status), lock_token = NULL, locked_until = NULL,
-    next_retry_at = NULL, updated_at = clock_timestamp()
+    retry_count = retry_count + CASE WHEN sqlc.arg(final_status)::text = 'retry_scheduled' THEN 1 ELSE 0 END,
+    next_retry_at = clock_timestamp() + sqlc.narg(retry_delay)::interval,
+    updated_at = clock_timestamp()
 WHERE id = sqlc.arg(delivery_id) AND status = 'processing'
   AND generation = sqlc.arg(generation) AND lock_token = sqlc.arg(lock_token)
-  AND locked_until > clock_timestamp();
+  AND locked_until > clock_timestamp()
+RETURNING retry_count, next_retry_at;
+
+-- name: LockDueRetries :many
+-- 不等待其他调度实例，按部分索引的顺序锁定本批到期行。
+SELECT id, generation, retry_count FROM event_deliveries
+WHERE status = 'retry_scheduled' AND next_retry_at <= statement_timestamp()
+ORDER BY next_retry_at, id
+LIMIT sqlc.arg(batch_size)::int
+FOR UPDATE SKIP LOCKED;
+
+-- name: AdvanceDueRetries :execrows
+-- 原代次已在结果事务关闭。调度只换代，不再次消耗重试预算。
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    next_retry_at = NULL, updated_at = clock_timestamp()
+FROM (
+    SELECT unnest(sqlc.arg(delivery_ids)::uuid[]) AS id,
+           unnest(sqlc.arg(generations)::int[]) AS generation
+) AS due
+WHERE d.id = due.id AND d.generation = due.generation
+  AND d.status = 'retry_scheduled' AND d.next_retry_at <= statement_timestamp();
 
 -- name: LockPendingDelivery :one
 -- 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。

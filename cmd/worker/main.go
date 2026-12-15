@@ -1,4 +1,4 @@
-// Hooklane Worker 按配置管理 Outbox Relay、投递消费者和故障恢复。
+// Hooklane Worker 按配置管理 Outbox Relay、投递消费者、重试调度和故障恢复。
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
+	"github.com/nico-hua/hooklane/internal/worker/retry"
 )
 
 // main 监听退出信号，只有显式开启消费时才装配真实 HTTP 执行器。
@@ -90,8 +91,17 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 		}()
 	}
 	var server *consumer.Server
+	var scheduler *retry.Scheduler
 	if cfg.consumerEnabled {
-		service := eventdeliveries.NewService(pool)
+		service, err := eventdeliveries.NewServiceWithRetry(pool, cfg.retryPolicy, logger)
+		if err != nil {
+			return err
+		}
+		// 关闭自动重试只影响新失败，已持久化的排期仍由消费者按时推进。
+		scheduler, err = retry.New(service, cfg.retryScan, logger)
+		if err != nil {
+			return err
+		}
 		exec, closeIdle := buildExecutor(service, cfg)
 		if closeIdle != nil {
 			defer closeIdle()
@@ -117,6 +127,12 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 	}
 
 	var wg sync.WaitGroup
+	if scheduler != nil {
+		logger.Info("投递重试调度启动", "new_retries_enabled", cfg.retryPolicy.Enabled,
+			"max_retries", cfg.retryPolicy.MaxRetries, "interval", cfg.retryScan.Interval, "batch_size", cfg.retryScan.BatchSize)
+		// 退出信号取消扫描和在途事务，等待调度循环退出后才允许关闭连接池。
+		wg.Go(func() { scheduler.Run(ctx) })
+	}
 	if relay != nil {
 		logger.Info("Outbox Relay 启动", "batch_size", cfg.relay.BatchSize, "concurrency", cfg.relay.PublishConcurrency)
 		// Relay 自行响应退出信号并限时排空，与消费者的停机过程并行。

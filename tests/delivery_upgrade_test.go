@@ -58,6 +58,45 @@ func TestDeliveryLeaseUpgrade(t *testing.T) {
 	}
 }
 
+// TestRetryUpgrade 验证存量行默认从零计数，重复执行升级脚本不会重置计数或重开历史死信。
+func TestRetryUpgrade(t *testing.T) {
+	f := newOrgFixture(t)
+	ctx := t.Context()
+	script, err := os.ReadFile(filepath.Join("..", "sql", "schema", "delivery_retries.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err = conn.Exec(ctx, `CREATE TEMP TABLE event_deliveries (status text NOT NULL);
+		INSERT INTO event_deliveries VALUES ('dead_letter'),('retry_scheduled')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE event_deliveries SET retry_count=3 WHERE status='retry_scheduled'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	err = conn.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER(WHERE status='dead_letter' AND retry_count=0)=1
+		AND count(*) FILTER(WHERE status='retry_scheduled' AND retry_count=3)=1 FROM event_deliveries`).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("重复升级改变了重试状态 %v", err)
+	}
+	_, err = conn.Exec(ctx, "UPDATE event_deliveries SET retry_count=-1")
+	var dbErr *pgconn.PgError
+	if !errors.As(err, &dbErr) || dbErr.Code != "23514" {
+		t.Fatalf("未拒绝负数重试次数 %v", err)
+	}
+}
+
 // TestAttemptSchemaUpgrade 模拟已有投递的旧库，验证建表可重复执行，尝试序号与代次各自唯一。
 func TestAttemptSchemaUpgrade(t *testing.T) {
 	f := newOrgFixture(t)

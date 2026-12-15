@@ -12,11 +12,13 @@ import (
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
+	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
+	"github.com/nico-hua/hooklane/internal/worker/retry"
 )
 
 type config struct {
@@ -25,6 +27,8 @@ type config struct {
 	redis            queue.Config
 	relay            producer.Config
 	recovery         recovery.Config
+	retryPolicy      eventdeliveries.RetryPolicy
+	retryScan        retry.Config
 	relayEnabled     bool
 	consumerEnabled  bool
 	recoveryEnabled  bool
@@ -112,6 +116,10 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	policy, scan, err := loadRetryConfig()
+	if err != nil {
+		return config{}, err
+	}
 	var secrets *endpointsecrets.Service
 	if consumerEnabled {
 		secrets, err = endpointsecrets.NewService(os.Getenv("ENDPOINT_ENCRYPTION_KEY"))
@@ -125,6 +133,8 @@ func loadConfig() (config, error) {
 		redis:            queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
 		relay:            relay,
 		recovery:         recoveryCfg,
+		retryPolicy:      policy,
+		retryScan:        scan,
 		relayEnabled:     relayEnabled,
 		consumerEnabled:  consumerEnabled,
 		recoveryEnabled:  recoveryEnabled,
@@ -134,6 +144,41 @@ func loadConfig() (config, error) {
 		httpTimeout:      httpTimeout,
 		responseMaxBytes: responseMaxBytes,
 	}, nil
+}
+
+// loadRetryConfig 分别校验新失败的排期策略和已有排期的扫描配置，不回显环境变量原值。
+func loadRetryConfig() (eventdeliveries.RetryPolicy, retry.Config, error) {
+	policy := eventdeliveries.DefaultRetryPolicy()
+	var scan retry.Config
+	var err error
+	policy.Enabled, err = strconv.ParseBool(envconfig.Or("DELIVERY_RETRY_ENABLED", strconv.FormatBool(policy.Enabled)))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_RETRY_ENABLED 必须是布尔值")
+	}
+	policy.MaxRetries, err = strconv.Atoi(envconfig.Or("DELIVERY_MAX_RETRIES", strconv.Itoa(policy.MaxRetries)))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_MAX_RETRIES 必须是整数")
+	}
+	policy.BaseDelay, err = time.ParseDuration(envconfig.Or("DELIVERY_RETRY_BASE_DELAY", policy.BaseDelay.String()))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_RETRY_BASE_DELAY 必须是有效时长")
+	}
+	policy.MaxDelay, err = time.ParseDuration(envconfig.Or("DELIVERY_RETRY_MAX_DELAY", policy.MaxDelay.String()))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_RETRY_MAX_DELAY 必须是有效时长")
+	}
+	if err := policy.Validate(); err != nil {
+		return policy, scan, err
+	}
+	scan.Interval, err = time.ParseDuration(envconfig.Or("DELIVERY_RETRY_INTERVAL", "1s"))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_RETRY_INTERVAL 必须是有效时长")
+	}
+	scan.BatchSize, err = strconv.Atoi(envconfig.Or("DELIVERY_RETRY_BATCH_SIZE", "50"))
+	if err != nil {
+		return policy, scan, errors.New("DELIVERY_RETRY_BATCH_SIZE 必须是整数")
+	}
+	return policy, scan, scan.Validate()
 }
 
 // loadRecoveryConfig 解析扫描周期、批量与已发布任务的检查阈值，启动时统一校验取值范围。

@@ -15,9 +15,9 @@ type Querier interface {
 	ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error)
 	// 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
 	CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error)
-	CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error)
 	// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
-	CreateRecoveryOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateRecoveryOutboxesRow, error)
+	CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateNextOutboxesRow, error)
+	CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error)
 	// 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。
 	ListPendingPublications(ctx context.Context, arg ListPendingPublicationsParams) ([]ListPendingPublicationsRow, error)
 	// 消费者可能先于发布确认完成，或在入队结果不明时遇到已释放的发布租约。

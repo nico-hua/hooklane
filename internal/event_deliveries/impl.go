@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -61,12 +62,25 @@ func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []
 
 // Service 使用进程共享的连接池查询和领取投递记录。
 type Service struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	retry  RetryPolicy
+	logger *slog.Logger
 }
 
 // NewService 创建投递服务，连接池由调用方关闭。
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool}
+	return &Service{pool: pool, retry: DefaultRetryPolicy(), logger: slog.Default()}
+}
+
+// NewServiceWithRetry 为消费者注入经过校验的重试策略与进程日志，连接池由调用方持有。
+func NewServiceWithRetry(pool *pgxpool.Pool, policy RetryPolicy, logger *slog.Logger) (*Service, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	if pool == nil || logger == nil {
+		return nil, errors.New("投递重试缺少数据库连接池或日志记录器")
+	}
+	return &Service{pool: pool, retry: policy, logger: logger}, nil
 }
 
 // Lease 是已提交的投递执行权。令牌仅用于当前代次的执行回写，与 Relay 的发布令牌无关。

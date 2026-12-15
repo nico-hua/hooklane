@@ -90,7 +90,7 @@ UPDATE outbox_events
 SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
 WHERE id = ANY(sqlc.arg(outbox_ids)::uuid[]) AND status IN ('ready', 'leased', 'published');
 
--- name: CreateRecoveryOutboxes :many
+-- name: CreateNextOutboxes :many
 -- 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
 INSERT INTO outbox_events (delivery_id, generation)
 SELECT id, generation FROM event_deliveries

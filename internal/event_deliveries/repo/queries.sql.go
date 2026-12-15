@@ -11,6 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const advanceDueRetries = `-- name: AdvanceDueRetries :execrows
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    next_retry_at = NULL, updated_at = clock_timestamp()
+FROM (
+    SELECT unnest($1::uuid[]) AS id,
+           unnest($2::int[]) AS generation
+) AS due
+WHERE d.id = due.id AND d.generation = due.generation
+  AND d.status = 'retry_scheduled' AND d.next_retry_at <= statement_timestamp()
+`
+
+type AdvanceDueRetriesParams struct {
+	DeliveryIds []pgtype.UUID
+	Generations []int32
+}
+
+// 原代次已在结果事务关闭。调度只换代，不再次消耗重试预算。
+func (q *Queries) AdvanceDueRetries(ctx context.Context, arg AdvanceDueRetriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceDueRetries, arg.DeliveryIds, arg.Generations)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimDelivery = `-- name: ClaimDelivery :one
 UPDATE event_deliveries AS d
 SET status = 'processing', lock_token = gen_random_uuid(),
@@ -21,7 +47,7 @@ WHERE d.id = $2 AND d.status = 'pending' AND d.generation = $3
   AND (d.locked_until IS NULL OR d.locked_until <= clock_timestamp())
   AND o.id = $4 AND o.delivery_id = d.id AND o.generation = d.generation
   AND o.status IN ('leased', 'published')
-RETURNING d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id
+RETURNING d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count
 `
 
 type ClaimDeliveryParams struct {
@@ -54,6 +80,7 @@ func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (E
 		&i.LockedUntil,
 		&i.NextRetryAt,
 		&i.SigningSecretID,
+		&i.RetryCount,
 	)
 	return i, err
 }
@@ -122,34 +149,43 @@ func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesPara
 	return items, nil
 }
 
-const finishDelivery = `-- name: FinishDelivery :execrows
+const finishDelivery = `-- name: FinishDelivery :one
 UPDATE event_deliveries
 SET status = $1, lock_token = NULL, locked_until = NULL,
-    next_retry_at = NULL, updated_at = clock_timestamp()
-WHERE id = $2 AND status = 'processing'
-  AND generation = $3 AND lock_token = $4
+    retry_count = retry_count + CASE WHEN $1::text = 'retry_scheduled' THEN 1 ELSE 0 END,
+    next_retry_at = clock_timestamp() + $2::interval,
+    updated_at = clock_timestamp()
+WHERE id = $3 AND status = 'processing'
+  AND generation = $4 AND lock_token = $5
   AND locked_until > clock_timestamp()
+RETURNING retry_count, next_retry_at
 `
 
 type FinishDeliveryParams struct {
 	FinalStatus string
+	RetryDelay  pgtype.Interval
 	DeliveryID  pgtype.UUID
 	Generation  int32
 	LockToken   pgtype.UUID
 }
 
+type FinishDeliveryRow struct {
+	RetryCount  int32
+	NextRetryAt pgtype.Timestamptz
+}
+
 // 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
-func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishDelivery,
+func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (FinishDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, finishDelivery,
 		arg.FinalStatus,
+		arg.RetryDelay,
 		arg.DeliveryID,
 		arg.Generation,
 		arg.LockToken,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i FinishDeliveryRow
+	err := row.Scan(&i.RetryCount, &i.NextRetryAt)
+	return i, err
 }
 
 const getExecutionEvent = `-- name: GetExecutionEvent :one
@@ -188,7 +224,7 @@ func (q *Queries) GetExecutionEvent(ctx context.Context, deliveryID pgtype.UUID)
 }
 
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN projects AS p ON p.id = ev.project_id
@@ -233,6 +269,7 @@ func (q *Queries) GetVisibleDelivery(ctx context.Context, arg GetVisibleDelivery
 		&i.EventDelivery.LockedUntil,
 		&i.EventDelivery.NextRetryAt,
 		&i.EventDelivery.SigningSecretID,
+		&i.EventDelivery.RetryCount,
 		&i.EndpointName,
 	)
 	return i, err
@@ -267,7 +304,7 @@ func (q *Queries) GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDPa
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN endpoints AS ep ON ep.id = d.endpoint_id
 JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
@@ -316,6 +353,7 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.EventDelivery.LockedUntil,
 			&i.EventDelivery.NextRetryAt,
 			&i.EventDelivery.SigningSecretID,
+			&i.EventDelivery.RetryCount,
 			&i.EndpointName,
 		); err != nil {
 			return nil, err
@@ -374,13 +412,48 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 	return i, err
 }
 
+const lockDueRetries = `-- name: LockDueRetries :many
+SELECT id, generation, retry_count FROM event_deliveries
+WHERE status = 'retry_scheduled' AND next_retry_at <= statement_timestamp()
+ORDER BY next_retry_at, id
+LIMIT $1::int
+FOR UPDATE SKIP LOCKED
+`
+
+type LockDueRetriesRow struct {
+	ID         pgtype.UUID
+	Generation int32
+	RetryCount int32
+}
+
+// 不等待其他调度实例，按部分索引的顺序锁定本批到期行。
+func (q *Queries) LockDueRetries(ctx context.Context, batchSize int32) ([]LockDueRetriesRow, error) {
+	rows, err := q.db.Query(ctx, lockDueRetries, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockDueRetriesRow
+	for rows.Next() {
+		var i LockDueRetriesRow
+		if err := rows.Scan(&i.ID, &i.Generation, &i.RetryCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockExecution = `-- name: LockExecution :one
 WITH locked AS MATERIALIZED (
-    SELECT id, status, generation, lock_token, locked_until
+    SELECT retry_count, status, generation, lock_token, locked_until
     FROM event_deliveries WHERE id = $3
     FOR UPDATE
 )
-SELECT id FROM locked
+SELECT retry_count FROM locked
 WHERE status = 'processing' AND generation = $1
   AND lock_token = $2 AND locked_until > clock_timestamp()
 `
@@ -392,11 +465,11 @@ type LockExecutionParams struct {
 }
 
 // 先取得行锁，再读取数据库实时时钟，防止排队等锁期间执行权已失效。
-func (q *Queries) LockExecution(ctx context.Context, arg LockExecutionParams) (pgtype.UUID, error) {
+func (q *Queries) LockExecution(ctx context.Context, arg LockExecutionParams) (int32, error) {
 	row := q.db.QueryRow(ctx, lockExecution, arg.Generation, arg.LockToken, arg.DeliveryID)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+	var retry_count int32
+	err := row.Scan(&retry_count)
+	return retry_count, err
 }
 
 const lockExpiredDeliveries = `-- name: LockExpiredDeliveries :many

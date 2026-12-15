@@ -59,7 +59,7 @@ func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled,
 		if n != int64(len(rows)) {
 			return fmt.Errorf("期望回收 %d 条执行租约，实际回收 %d 条", len(rows), n)
 		}
-		created, err := outboxes.CreateRecoveryOutboxes(ctx, params.DeliveryIds)
+		created, err := outboxes.CreateNextOutboxes(ctx, params.DeliveryIds)
 		if err != nil {
 			return err
 		}

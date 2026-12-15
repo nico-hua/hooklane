@@ -21,6 +21,8 @@ func workerEnv(t *testing.T) {
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
 		"DELIVERY_HTTP_TIMEOUT", "DELIVERY_RESPONSE_MAX_BYTES",
+		"DELIVERY_RETRY_ENABLED", "DELIVERY_MAX_RETRIES", "DELIVERY_RETRY_BASE_DELAY",
+		"DELIVERY_RETRY_MAX_DELAY", "DELIVERY_RETRY_INTERVAL", "DELIVERY_RETRY_BATCH_SIZE",
 		"DELIVERY_RECOVERY_ENABLED", "DELIVERY_RECOVERY_INTERVAL",
 		"DELIVERY_RECOVERY_BATCH_SIZE", "DELIVERY_PENDING_TIMEOUT",
 	} {
@@ -120,6 +122,30 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// TestRetryConfig 验证重试默认值及关闭新排期时独立的扫描配置。
+func TestRetryConfig(t *testing.T) {
+	workerEnv(t)
+	cfg, err := loadConfig()
+	if err != nil || cfg.consumerEnabled || !cfg.retryPolicy.Enabled || cfg.retryPolicy.MaxRetries != 5 ||
+		cfg.retryPolicy.BaseDelay != 10*time.Second || cfg.retryPolicy.MaxDelay != 30*time.Minute ||
+		cfg.retryScan.Interval != time.Second || cfg.retryScan.BatchSize != 50 {
+		t.Fatalf("重试默认值错误，配置加载错误 %v", err)
+	}
+	enableConsumer(t)
+	t.Setenv("DELIVERY_RETRY_ENABLED", "false")
+	t.Setenv("DELIVERY_MAX_RETRIES", "2")
+	t.Setenv("DELIVERY_RETRY_BASE_DELAY", "1s")
+	t.Setenv("DELIVERY_RETRY_MAX_DELAY", "4m")
+	t.Setenv("DELIVERY_RETRY_INTERVAL", "2s")
+	t.Setenv("DELIVERY_RETRY_BATCH_SIZE", "8")
+	cfg, err = loadConfig()
+	if err != nil || !cfg.consumerEnabled || cfg.retryPolicy.Enabled || cfg.retryPolicy.MaxRetries != 2 ||
+		cfg.retryPolicy.BaseDelay != time.Second || cfg.retryPolicy.MaxDelay != 4*time.Minute ||
+		cfg.retryScan.Interval != 2*time.Second || cfg.retryScan.BatchSize != 8 {
+		t.Fatalf("重试配置覆盖失败，配置加载错误 %v", err)
+	}
+}
+
 // TestRecoveryConfig 验证故障恢复可以独立配置，扫描批量和时间阈值不受发布参数影响。
 func TestRecoveryConfig(t *testing.T) {
 	workerEnv(t)
@@ -158,6 +184,12 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"DELIVERY_HTTP_TIMEOUT", "15s"}, {"DELIVERY_HTTP_TIMEOUT", "14001ms"},
 		{"DELIVERY_RESPONSE_MAX_BYTES", "secret"}, {"DELIVERY_RESPONSE_MAX_BYTES", "0"},
 		{"DELIVERY_RESPONSE_MAX_BYTES", "65537"},
+		{"DELIVERY_RETRY_ENABLED", "secret"}, {"DELIVERY_MAX_RETRIES", "secret"},
+		{"DELIVERY_MAX_RETRIES", "-1"}, {"DELIVERY_MAX_RETRIES", "2147483647"},
+		{"DELIVERY_RETRY_BASE_DELAY", "secret"}, {"DELIVERY_RETRY_BASE_DELAY", "0s"},
+		{"DELIVERY_RETRY_MAX_DELAY", "secret"}, {"DELIVERY_RETRY_MAX_DELAY", "9s"},
+		{"DELIVERY_RETRY_INTERVAL", "secret"}, {"DELIVERY_RETRY_INTERVAL", "0s"},
+		{"DELIVERY_RETRY_BATCH_SIZE", "secret"}, {"DELIVERY_RETRY_BATCH_SIZE", "501"},
 		{"DELIVERY_LEASE_DURATION", "secret"}, {"DELIVERY_LEASE_DURATION", "15s"},
 		{"DELIVERY_LEASE_DURATION", "19999ms"}, {"DELIVERY_LEASE_DURATION", "25h"},
 		{"DELIVERY_RECOVERY_ENABLED", "secret"},

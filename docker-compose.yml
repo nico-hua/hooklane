@@ -58,6 +58,12 @@ services:
       DELIVERY_TASK_TIMEOUT: ${DELIVERY_TASK_TIMEOUT:-15s}
       DELIVERY_HTTP_TIMEOUT: ${DELIVERY_HTTP_TIMEOUT:-10s}
       DELIVERY_RESPONSE_MAX_BYTES: ${DELIVERY_RESPONSE_MAX_BYTES:-4096}
+      DELIVERY_RETRY_ENABLED: ${DELIVERY_RETRY_ENABLED:-true}
+      DELIVERY_MAX_RETRIES: ${DELIVERY_MAX_RETRIES:-5}
+      DELIVERY_RETRY_BASE_DELAY: ${DELIVERY_RETRY_BASE_DELAY:-10s}
+      DELIVERY_RETRY_MAX_DELAY: ${DELIVERY_RETRY_MAX_DELAY:-30m}
+      DELIVERY_RETRY_INTERVAL: ${DELIVERY_RETRY_INTERVAL:-1s}
+      DELIVERY_RETRY_BATCH_SIZE: ${DELIVERY_RETRY_BATCH_SIZE:-50}
       DELIVERY_RECOVERY_ENABLED: ${DELIVERY_RECOVERY_ENABLED:-false}
       DELIVERY_RECOVERY_INTERVAL: ${DELIVERY_RECOVERY_INTERVAL:-10s}
       DELIVERY_RECOVERY_BATCH_SIZE: ${DELIVERY_RECOVERY_BATCH_SIZE:-50}
@@ -85,6 +91,7 @@ services:
       - ./sql/schema/delivery_leases.sql:/docker-entrypoint-initdb.d/100-delivery_leases.sql:ro
       - ./sql/schema/delivery_attempts.sql:/docker-entrypoint-initdb.d/110-delivery_attempts.sql:ro
       - ./sql/schema/endpoint_secrets.sql:/docker-entrypoint-initdb.d/120-endpoint_secrets.sql:ro
+      - ./sql/schema/delivery_retries.sql:/docker-entrypoint-initdb.d/130-delivery_retries.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
