@@ -9,6 +9,7 @@ import ProjectNameForm from './ProjectNameForm.vue'
 import FormDialog from './FormDialog.vue'
 import EndpointPanel from './EndpointPanel.vue'
 import EventPanel from './EventPanel.vue'
+import DeliveryPanel from './DeliveryPanel.vue'
 import ApiKeyPanel from './ApiKeyPanel.vue'
 import { message } from './message'
 import { errorMessage, type Organisation } from './organisations'
@@ -22,6 +23,7 @@ const panelId = useId()
 const sharedTabs = [
   { value: 'endpoints', label: '端点管理', icon: 'endpoint' },
   { value: 'events', label: '事件管理', icon: 'bolt' },
+  { value: 'deliveries', label: '投递管理', icon: 'delivery' },
 ] as const
 const keyTab = { value: 'api-keys', label: 'API Keys', icon: 'key' } as const
 const listHref = projectHref(props.org.id)
@@ -198,6 +200,8 @@ function dateTime(value: string) {
           <ApiKeyPanel v-if="activeTab.value === 'api-keys'" :collection="api + '/' + encodeURIComponent(detail.id) + '/api-keys'"
             :project-id="detail.id" :request="request" />
           <EndpointPanel v-else-if="activeTab.value === 'endpoints'" :collection="api + '/' + encodeURIComponent(detail.id) + '/endpoints'"
+            :project-id="detail.id" :owner="canWrite" :request="request" />
+          <DeliveryPanel v-else-if="activeTab.value === 'deliveries'" :project-path="api + '/' + encodeURIComponent(detail.id)"
             :project-id="detail.id" :owner="canWrite" :request="request" />
           <EventPanel v-else :project-path="api + '/' + encodeURIComponent(detail.id)"
             :project-id="detail.id" :owner="canWrite" :request="request" />

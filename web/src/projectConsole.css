@@ -191,7 +191,23 @@
 .delivery-target { min-width: 0; }
 .delivery-target button { display: block; padding: 0; }
 .delivery-target .detail { font-size: .8rem; margin-top: 3px; }
-.delivery-grid .endpoint-status, .delivery-detail .endpoint-status { color: #965600; background: #fff4da; }
+.delivery-badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: .78rem;
+  white-space: nowrap;
+  color: #526075;
+  background: #eff2f6;
+}
+.delivery-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.delivery-badge.processing { color: #1956bf; background: #eaf2ff; }
+.delivery-badge.retry_scheduled { color: #9c4f06; background: #fff2db; }
+.delivery-badge.succeeded { color: #196d49; background: #e1f5eb; }
+.delivery-badge.dead_letter { color: var(--danger); background: #ffecee; }
 .json-panel { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100%; min-height: 138px; gap: 12px; }
 .json-toolbar { justify-content: space-between; font-weight: 600; }
 .event-data { overflow: auto; overscroll-behavior: contain; margin: 0; border-radius: 10px; border: 1px solid var(--line); padding: 16px; tab-size: 2; }
@@ -233,11 +249,15 @@
   .drawer-body { padding-block: 14px; }
   .endpoint-metadata { gap: 0 12px; font-size: .875rem; }
   .delivery-grid { grid-template-columns: minmax(0, 1fr) 74px 36px; }
-  .delivery-grid .endpoint-status { grid-area: auto; }
+  .delivery-grid .delivery-badge { padding-inline: 5px; }
+  .console-card > .panel-tabs { gap: 10px; justify-content: space-between; }
+  .console-card > .panel-tabs button { padding-inline: 0; }
   .project-info-dialog { padding: 20px; }
 }
-@media (max-width: 400px) {
+@media (max-width: 520px) {
   .console-card > .panel-tabs button svg { display: none; }
+  .console-card > .panel-tabs { gap: 6px; }
+  .console-card > .panel-tabs button { font-size: clamp(.74rem, 3.5vw, .88rem); }
 }
 @media (max-width: 360px) {
   .panel-tools .action svg { display: none; }

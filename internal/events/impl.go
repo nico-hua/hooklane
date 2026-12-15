@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/common/eventtype"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events/repo"
 	"github.com/nico-hua/hooklane/internal/outbox"
@@ -93,20 +94,11 @@ func summary(id, projectID pgtype.UUID, eventType string, count int32, created, 
 	return item
 }
 
-// normalizeType 统一创建和筛选时的精确事件类型，通配符只对订阅有效。
-func normalizeType(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" || !utf8.ValidString(value) || utf8.RuneCountInString(value) > 100 || strings.ContainsAny(value, "*\x00") {
-		return "", errInput
-	}
-	return value, nil
-}
-
 // prepare 在开启事务前校验输入，按对象键排序并保留数组顺序和 JSON 数字原文。
 func prepare(projectID pgtype.UUID, key string, body createInput) (repo.InsertEventParams, error) {
 	key = strings.TrimSpace(key)
-	eventType, err := normalizeType(body.EventType)
-	if err != nil || body.Data.Kind() != '{' || key == "" || !utf8.ValidString(key) ||
+	eventType, valid := eventtype.Normalize(body.EventType)
+	if !valid || body.Data.Kind() != '{' || key == "" || !utf8.ValidString(key) ||
 		utf8.RuneCountInString(key) > 255 || strings.ContainsRune(key, 0) {
 		return repo.InsertEventParams{}, errInput
 	}

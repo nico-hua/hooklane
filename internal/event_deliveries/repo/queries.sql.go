@@ -105,6 +105,37 @@ func (q *Queries) CountDeliveries(ctx context.Context, arg CountDeliveriesParams
 	return count, err
 }
 
+const countProjectDeliveries = `-- name: CountProjectDeliveries :one
+SELECT count(*)
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = $1
+  AND ($2::text IS NULL OR d.status = $2)
+  AND ($3::uuid IS NULL OR d.endpoint_id = $3)
+  AND ($4::text IS NULL OR ev.event_type = $4)
+`
+
+type CountProjectDeliveriesParams struct {
+	ProjectID  pgtype.UUID
+	Status     pgtype.Text
+	EndpointID pgtype.UUID
+	EventType  pgtype.Text
+}
+
+func (q *Queries) CountProjectDeliveries(ctx context.Context, arg CountProjectDeliveriesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countProjectDeliveries,
+		arg.ProjectID,
+		arg.Status,
+		arg.EndpointID,
+		arg.EventType,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createDeliveries = `-- name: CreateDeliveries :many
 INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url, signing_secret_id)
 SELECT $1::uuid,
@@ -224,7 +255,7 @@ func (q *Queries) GetExecutionEvent(ctx context.Context, deliveryID pgtype.UUID)
 }
 
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count, ep.name AS endpoint_name, ev.event_type
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN projects AS p ON p.id = ev.project_id
@@ -245,6 +276,7 @@ type GetVisibleDeliveryParams struct {
 type GetVisibleDeliveryRow struct {
 	EventDelivery EventDelivery
 	EndpointName  string
+	EventType     string
 }
 
 func (q *Queries) GetVisibleDelivery(ctx context.Context, arg GetVisibleDeliveryParams) (GetVisibleDeliveryRow, error) {
@@ -271,6 +303,7 @@ func (q *Queries) GetVisibleDelivery(ctx context.Context, arg GetVisibleDelivery
 		&i.EventDelivery.SigningSecretID,
 		&i.EventDelivery.RetryCount,
 		&i.EndpointName,
+		&i.EventType,
 	)
 	return i, err
 }
@@ -355,6 +388,79 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.EventDelivery.SigningSecretID,
 			&i.EventDelivery.RetryCount,
 			&i.EndpointName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectDeliveries = `-- name: ListProjectDeliveries :many
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, d.retry_count, ep.name AS endpoint_name, ev.event_type
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = $1
+  AND ($2::text IS NULL OR d.status = $2)
+  AND ($3::uuid IS NULL OR d.endpoint_id = $3)
+  AND ($4::text IS NULL OR ev.event_type = $4)
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT $6::int OFFSET $5::bigint
+`
+
+type ListProjectDeliveriesParams struct {
+	ProjectID  pgtype.UUID
+	Status     pgtype.Text
+	EndpointID pgtype.UUID
+	EventType  pgtype.Text
+	PageOffset int64
+	PageLimit  int32
+}
+
+type ListProjectDeliveriesRow struct {
+	EventDelivery EventDelivery
+	EndpointName  string
+	EventType     string
+}
+
+func (q *Queries) ListProjectDeliveries(ctx context.Context, arg ListProjectDeliveriesParams) ([]ListProjectDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, listProjectDeliveries,
+		arg.ProjectID,
+		arg.Status,
+		arg.EndpointID,
+		arg.EventType,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectDeliveriesRow
+	for rows.Next() {
+		var i ListProjectDeliveriesRow
+		if err := rows.Scan(
+			&i.EventDelivery.ID,
+			&i.EventDelivery.EventID,
+			&i.EventDelivery.EndpointID,
+			&i.EventDelivery.SubscriptionID,
+			&i.EventDelivery.TargetUrl,
+			&i.EventDelivery.Status,
+			&i.EventDelivery.CreatedAt,
+			&i.EventDelivery.UpdatedAt,
+			&i.EventDelivery.Generation,
+			&i.EventDelivery.LockToken,
+			&i.EventDelivery.LockedUntil,
+			&i.EventDelivery.NextRetryAt,
+			&i.EventDelivery.SigningSecretID,
+			&i.EventDelivery.RetryCount,
+			&i.EndpointName,
+			&i.EventType,
 		); err != nil {
 			return nil, err
 		}
@@ -547,6 +653,70 @@ func (q *Queries) LockPendingDelivery(ctx context.Context, arg LockPendingDelive
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockReplayDelivery = `-- name: LockReplayDelivery :one
+SELECT d.status, d.generation
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = $1 AND d.id = $2
+FOR UPDATE OF d
+`
+
+type LockReplayDeliveryParams struct {
+	ProjectID  pgtype.UUID
+	DeliveryID pgtype.UUID
+}
+
+type LockReplayDeliveryRow struct {
+	Status     string
+	Generation int32
+}
+
+// 只锁本项目内的投递。等待其他重放提交后，读取最新的状态和代次。
+func (q *Queries) LockReplayDelivery(ctx context.Context, arg LockReplayDeliveryParams) (LockReplayDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, lockReplayDelivery, arg.ProjectID, arg.DeliveryID)
+	var i LockReplayDeliveryRow
+	err := row.Scan(&i.Status, &i.Generation)
+	return i, err
+}
+
+const replayDelivery = `-- name: ReplayDelivery :one
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1, retry_count = 0,
+    next_retry_at = NULL, lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
+FROM events AS ev
+WHERE d.id = $1 AND d.event_id = ev.id AND ev.project_id = $2
+  AND d.status = 'dead_letter' AND d.generation = $3
+RETURNING d.id, d.status, d.generation, d.retry_count
+`
+
+type ReplayDeliveryParams struct {
+	DeliveryID pgtype.UUID
+	ProjectID  pgtype.UUID
+	Generation int32
+}
+
+type ReplayDeliveryRow struct {
+	ID         pgtype.UUID
+	Status     string
+	Generation int32
+	RetryCount int32
+}
+
+// 保留事件、地址和签名快照，新代次的业务重试预算从零开始。
+func (q *Queries) ReplayDelivery(ctx context.Context, arg ReplayDeliveryParams) (ReplayDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, replayDelivery, arg.DeliveryID, arg.ProjectID, arg.Generation)
+	var i ReplayDeliveryRow
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.Generation,
+		&i.RetryCount,
+	)
+	return i, err
 }
 
 const resetExpiredDeliveries = `-- name: ResetExpiredDeliveries :execrows

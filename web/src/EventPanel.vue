@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onDeactivated, ref } from 'vue'
 import CopyValue from './CopyValue.vue'
-import DeliveryPanel from './DeliveryPanel.vue'
+import EventDeliveries from './EventDeliveries.vue'
 import DetailDrawer from './DetailDrawer.vue'
 import EventDialog from './EventDialog.vue'
 import Icon from './Icon.vue'
@@ -148,7 +148,7 @@ onDeactivated(() => {
         </div>
         <!-- 首次切到投递记录时才请求，切换标签保留投递页码，关闭抽屉后释放。 -->
         <KeepAlive v-if="detail.matched_count">
-          <DeliveryPanel v-if="tab === 'deliveries'" :key="detail.id" :project-path="projectPath" :event-id="detail.id" :request="request" />
+          <EventDeliveries v-if="tab === 'deliveries'" :key="detail.id" :project-path="projectPath" :event-id="detail.id" :owner="owner" :request="request" />
         </KeepAlive>
         <p v-else-if="tab !== 'data'" class="detail">该事件未匹配到任何订阅</p>
       </template>

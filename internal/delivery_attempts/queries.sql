@@ -40,3 +40,15 @@ WITH interrupted AS MATERIALIZED (
     RETURNING a.id
 )
 SELECT ((SELECT count(*) FROM interrupted) = (SELECT count(*) FROM changed))::boolean AS complete;
+
+-- name: CountAttempts :one
+SELECT count(*) FROM delivery_attempts WHERE delivery_id = sqlc.arg(delivery_id);
+
+-- name: ListAttempts :many
+-- 仅公开执行时已脱敏的摘要，按本投递的连续尝试序号倒序读取所有代次。
+SELECT id, delivery_id, generation, attempt_number, status, http_status_code,
+       response_body, error_message, duration_ms, started_at, completed_at
+FROM delivery_attempts
+WHERE delivery_id = sqlc.arg(delivery_id)
+ORDER BY attempt_number DESC
+LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::bigint;

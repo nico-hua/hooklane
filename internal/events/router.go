@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/common/eventtype"
 	"github.com/nico-hua/hooklane/internal/common/httpapi"
 )
 
@@ -123,8 +124,8 @@ func (h handler) list(c *gin.Context) {
 	}
 	var filter pgtype.Text
 	if values, present := c.GetQueryArray("event_type"); present {
-		value, err := normalizeType(values[0])
-		if err != nil || len(values) != 1 {
+		value, valid := eventtype.Normalize(values[0])
+		if !valid || len(values) != 1 {
 			h.fail(c, errInput)
 			return
 		}

@@ -833,6 +833,150 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
   }
 })
 
+test('投递管理支持组合筛选、分页时间线、死信重放和成员只读', async ({ browser, request }, info) => {
+  const owner = await browser.newPage()
+  const member = await browser.newPage()
+  const password = randomBytes(18).toString('hex')
+  const email = 'delivery-owner@example.com'
+  const reader = 'delivery-member@example.com'
+  try {
+    const headers = await account(request, email, password)
+    const memberHeaders = await account(request, reader, password)
+    const org = await request.post(apiOrigin + '/v1/organisations', { headers, data: { name: '投递小组' } })
+    const orgPath = '/organisations/' + (await org.json()).id
+    const invite = await request.post(apiOrigin + '/v1' + orgPath + '/invites', { headers, data: { email: reader } })
+    expect((await request.post(apiOrigin + '/v1/me/organisation-invites/' + (await invite.json()).id + '/accept', { headers: memberHeaders })).status()).toBe(204)
+    const result = await request.post(apiOrigin + '/v1' + orgPath + '/projects', { headers, data: { name: '支付通知' } })
+    const projectId = (await result.json()).id
+    expect(projectId).toMatch(/^[a-f0-9-]{36}$/)
+    const path = orgPath + '/projects/' + projectId
+    const api = apiOrigin + '/v1' + path
+    const target = 'https://orders.example.invalid/original'
+    const created = await request.post(api + '/endpoints', { headers, data: { name: '支付回调', target_url: target } })
+    const id = (await created.json()).id
+    expect((await request.post(api + '/endpoints/' + id + '/subscription', { headers, data: { event_types: ['*'] } })).status()).toBe(201)
+    for (let i = 0; i < 21; i++) {
+      const response = await request.post(api + '/events', {
+        headers: { ...headers, 'Idempotency-Key': 'delivery-' + i },
+        data: { event_type: i < 18 ? 'order.paid' : 'order.created', data: { i } },
+      })
+      expect(response.status()).toBe(202)
+    }
+    expect((await request.patch(api + '/endpoints/' + id, { headers, data: { target_url: target + '/updated' } })).status()).toBe(200)
+    // 仅在独立的 E2E 项目准备跨代历史，不启动消费者，不向外部目标发送请求。
+    compose('exec', '-T', 'postgres', 'psql', '-U', 'verify', '-d', 'verify', '-v', 'ON_ERROR_STOP=1', '-c', `
+      BEGIN;
+      CREATE TEMP TABLE fixture AS SELECT d.id FROM event_deliveries d JOIN events ev ON d.event_id=ev.id
+        WHERE ev.project_id='${projectId}' AND ev.event_type='order.paid';
+      UPDATE event_deliveries SET generation=6,retry_count=5,status='dead_letter' WHERE id IN (SELECT id FROM fixture);
+      UPDATE outbox_events SET status='closed' WHERE delivery_id IN (SELECT id FROM fixture);
+      INSERT INTO outbox_events (delivery_id,generation,status) SELECT id,n,'closed' FROM fixture,generate_series(2,6) AS n;
+      INSERT INTO delivery_attempts (delivery_id,generation,attempt_number,status,http_status_code,response_body,error_message,duration_ms,completed_at)
+        SELECT id,n,n,CASE WHEN n=1 THEN 'unknown' ELSE 'failed' END,CASE WHEN n>1 THEN 503 END,
+          CASE WHEN n>1 THEN '[redacted]' END,CASE WHEN n=1 THEN 'timeout' ELSE 'http_status' END,128,clock_timestamp()
+        FROM fixture,generate_series(1,6) AS n;
+      COMMIT;`)
+    for (const [page, user] of [[owner, email], [member, reader]] as const) {
+      await login(page, user, password)
+      await expect(page.getByRole('heading', { name: '我的组织' })).toBeVisible()
+      await page.goto(webOrigin + path + '?tab=deliveries')
+      await expect(page.getByRole('tab', { name: '投递管理', selected: true })).toBeVisible()
+      await expect(projectList(page, '投递').nav).toContainText('共 21 条')
+    }
+    const list = projectList(owner, '投递')
+    const filter = owner.getByLabel('筛选事件类型')
+    await owner.getByLabel('筛选端点').selectOption(id)
+    await filter.fill('order.created')
+    await owner.getByLabel('投递状态').selectOption('pending')
+    await filter.press('Enter')
+    await expect(list.nav).toContainText('共 3 条')
+    await expect(owner.getByRole('button', { name: '重新投递' })).toHaveCount(0)
+    await owner.getByRole('button', { name: '只看死信' }).click()
+    await expect(owner.getByText('没有符合条件的投递')).toBeVisible()
+    await filter.fill('order.paid')
+    await filter.press('Enter')
+    await expect(list.nav).toContainText('共 18 条')
+    await list.goTo(2)
+    await list.checkPage(Array(18).fill('order.paid'), 2, await list.pageSize())
+    await owner.screenshot({ path: info.outputPath('deliveries.png') })
+    const open = list.rows.first().getByRole('button', { name: '详情' })
+    await open.click()
+    const drawer = owner.getByRole('dialog', { name: '投递详情' })
+    const timeline = drawer.getByRole('region', { name: '投递尝试' })
+    await expect(timeline.locator('summary').first()).toContainText('Attempt #6')
+    await timeline.locator('summary').first().click()
+    const expanded = timeline.locator('details[open]')
+    await expect(expanded.getByText('[redacted]')).toBeVisible()
+    await expect(expanded.getByText('http_status')).toBeVisible()
+    await owner.screenshot({ path: info.outputPath('timeline.png') })
+    await timeline.getByRole('button', { name: '下一页' }).click()
+    await expect(timeline.locator('summary').first()).toContainText('结果未知')
+    await drawer.getByRole('button', { name: '重新投递' }).click()
+    const confirm = owner.getByRole('dialog', { name: '确认重新投递？' })
+    await expect(confirm.getByText(target, { exact: true })).toBeVisible()
+    await expect(confirm).toContainText('幂等处理')
+    await owner.screenshot({ path: info.outputPath('replay.png') })
+    await confirm.getByRole('button', { name: '取消' }).click()
+    await drawer.getByRole('button', { name: '重新投递' }).click()
+    const replay = owner.waitForResponse(response => response.url().endsWith('/replay'))
+    await confirm.getByRole('button', { name: '确认重放' }).click()
+    const accepted = await replay
+    expect(accepted.request().postDataJSON()).toEqual({ generation: 6 })
+    expect(accepted.status()).toBe(202)
+    await expect(owner.getByText('已加入投递队列')).toBeVisible()
+    await expect(drawer.getByText('等待投递', { exact: true })).toBeVisible()
+    await expect(drawer.getByRole('button', { name: '重新投递' })).toHaveCount(0)
+    await expect(timeline.locator('summary').first()).toContainText('Attempt #6')
+    await drawer.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(list.nav).toContainText('共 17 条')
+    await expect(list.nav).toContainText('第 2 页')
+    await expect(filter).toHaveValue('order.paid')
+    await expect(owner.getByLabel('筛选端点')).toHaveValue(id)
+    await owner.getByRole('button', { name: '刷新投递列表' }).click()
+    await expect(list.nav).toContainText('第 2 页')
+    // 等待自适应分页按新行高完成测量，再检查移动端整页可见性。
+    const memberList = projectList(member, '投递')
+    const desktopSize = await memberList.pageSize()
+    const resized = member.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname.endsWith('/deliveries') && Number(url.searchParams.get('limit')) < desktopSize
+    })
+    await member.setViewportSize({ width: 390, height: 844 })
+    await resized
+    await member.getByRole('button', { name: '只看死信' }).click()
+    await expect(memberList.nav).toContainText('共 17 条')
+    await member.screenshot({ path: info.outputPath('mobile-delivery.png') })
+    await expect(member.getByRole('button', { name: '重新投递' })).toHaveCount(0)
+    await expectProjectFits(member)
+    await memberList.rows.first().getByRole('button', { name: '详情' }).click()
+    await expect(member.locator('summary').first()).toContainText('HTTP 503')
+    await expect(member.getByRole('button', { name: '重新投递' })).toHaveCount(0)
+
+    // 暂停列表行的提交，让另一会话先重放同一代，验证旧页面不能重复入队。
+    await list.rows.first().getByRole('button', { name: '重新投递' }).click()
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    const replayPath = '**/deliveries/*/replay'
+    await owner.route(replayPath, async route => { await gate; await route.continue() }, { times: 1 })
+    const submitted = owner.waitForRequest(replayPath)
+    const conflict = owner.waitForResponse(replayPath)
+    try {
+      await confirm.getByRole('button', { name: '确认重放' }).click()
+      const pending = await submitted
+      await expect(confirm.getByRole('button', { name: '正在提交…' })).toBeDisabled()
+      await expect(confirm.getByRole('button', { name: '取消' })).toBeDisabled()
+      const other = await request.post(apiOrigin + new URL(pending.url()).pathname, { headers, data: { generation: 6 } })
+      expect(other.status()).toBe(202)
+    } finally { resume() }
+    expect((await conflict).status()).toBe(409)
+    await expect(owner.getByText('投递状态或代次已变化，请查看最新记录。')).toBeVisible()
+    await expect(list.nav).toContainText('共 16 条')
+    await expect(list.nav).toContainText('第 2 页')
+  } finally {
+    await Promise.all([owner.close(), member.close()])
+  }
+})
+
 test('端点订阅支持多标签、全部事件、独立启停与成员只读', async ({ browser, request }) => {
   const owner = await browser.newPage()
   const member = await browser.newPage()

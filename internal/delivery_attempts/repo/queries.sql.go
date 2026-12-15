@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAttempts = `-- name: CountAttempts :one
+SELECT count(*) FROM delivery_attempts WHERE delivery_id = $1
+`
+
+func (q *Queries) CountAttempts(ctx context.Context, deliveryID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countAttempts, deliveryID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const finishAttempt = `-- name: FinishAttempt :execrows
 UPDATE delivery_attempts
 SET status = $1, http_status_code = $2,
@@ -89,6 +100,68 @@ func (q *Queries) InterruptAttempts(ctx context.Context, deliveryIds []pgtype.UU
 	var complete bool
 	err := row.Scan(&complete)
 	return complete, err
+}
+
+const listAttempts = `-- name: ListAttempts :many
+SELECT id, delivery_id, generation, attempt_number, status, http_status_code,
+       response_body, error_message, duration_ms, started_at, completed_at
+FROM delivery_attempts
+WHERE delivery_id = $1
+ORDER BY attempt_number DESC
+LIMIT $3::int OFFSET $2::bigint
+`
+
+type ListAttemptsParams struct {
+	DeliveryID pgtype.UUID
+	PageOffset int64
+	PageLimit  int32
+}
+
+type ListAttemptsRow struct {
+	ID             pgtype.UUID
+	DeliveryID     pgtype.UUID
+	Generation     int32
+	AttemptNumber  int32
+	Status         string
+	HttpStatusCode pgtype.Int4
+	ResponseBody   pgtype.Text
+	ErrorMessage   pgtype.Text
+	DurationMs     pgtype.Int8
+	StartedAt      pgtype.Timestamptz
+	CompletedAt    pgtype.Timestamptz
+}
+
+// 仅公开执行时已脱敏的摘要，按本投递的连续尝试序号倒序读取所有代次。
+func (q *Queries) ListAttempts(ctx context.Context, arg ListAttemptsParams) ([]ListAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, listAttempts, arg.DeliveryID, arg.PageOffset, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAttemptsRow
+	for rows.Next() {
+		var i ListAttemptsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliveryID,
+			&i.Generation,
+			&i.AttemptNumber,
+			&i.Status,
+			&i.HttpStatusCode,
+			&i.ResponseBody,
+			&i.ErrorMessage,
+			&i.DurationMs,
+			&i.StartedAt,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const startAttempt = `-- name: StartAttempt :one

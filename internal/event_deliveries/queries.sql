@@ -158,7 +158,7 @@ ORDER BY d.created_at DESC, d.id DESC
 LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::bigint;
 
 -- name: GetVisibleDelivery :one
-SELECT sqlc.embed(d), ep.name AS endpoint_name
+SELECT sqlc.embed(d), ep.name AS endpoint_name, ev.event_type
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN projects AS p ON p.id = ev.project_id
@@ -167,3 +167,47 @@ JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = p.id
 JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
 WHERE m.organisation_id = sqlc.arg(organisation_id) AND m.user_id = sqlc.arg(user_id)
   AND p.id = sqlc.arg(project_id) AND d.id = sqlc.arg(delivery_id);
+
+-- name: CountProjectDeliveries :one
+SELECT count(*)
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status))
+  AND (sqlc.narg(endpoint_id)::uuid IS NULL OR d.endpoint_id = sqlc.narg(endpoint_id))
+  AND (sqlc.narg(event_type)::text IS NULL OR ev.event_type = sqlc.narg(event_type));
+
+-- name: ListProjectDeliveries :many
+SELECT sqlc.embed(d), ep.name AS endpoint_name, ev.event_type
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status))
+  AND (sqlc.narg(endpoint_id)::uuid IS NULL OR d.endpoint_id = sqlc.narg(endpoint_id))
+  AND (sqlc.narg(event_type)::text IS NULL OR ev.event_type = sqlc.narg(event_type))
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::bigint;
+
+-- name: LockReplayDelivery :one
+-- 只锁本项目内的投递。等待其他重放提交后，读取最新的状态和代次。
+SELECT d.status, d.generation
+FROM event_deliveries AS d
+JOIN events AS ev ON ev.id = d.event_id
+JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
+WHERE ev.project_id = sqlc.arg(project_id) AND d.id = sqlc.arg(delivery_id)
+FOR UPDATE OF d;
+
+-- name: ReplayDelivery :one
+-- 保留事件、地址和签名快照，新代次的业务重试预算从零开始。
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1, retry_count = 0,
+    next_retry_at = NULL, lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
+FROM events AS ev
+WHERE d.id = sqlc.arg(delivery_id) AND d.event_id = ev.id AND ev.project_id = sqlc.arg(project_id)
+  AND d.status = 'dead_letter' AND d.generation = sqlc.arg(generation)
+RETURNING d.id, d.status, d.generation, d.retry_count;

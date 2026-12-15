@@ -12,11 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
+	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 )
 
 var (
-	errInput    = errors.New("资源标识或分页参数无效")
+	errInput    = errors.New("资源标识、筛选条件、分页参数或重放代次无效")
 	errNotFound = errors.New("请求的资源不存在")
 )
 
@@ -242,16 +244,97 @@ func (s *Service) list(ctx context.Context, sc scope, eventID pgtype.UUID, limit
 	return items, total, nil
 }
 
-// get 一次查询校验成员身份、事件与端点的项目归属，并返回指定投递记录。
-func (s *Service) get(ctx context.Context, sc scope, deliveryID pgtype.UUID) (Delivery, error) {
-	row, err := repo.New(s.pool).GetVisibleDelivery(ctx, repo.GetVisibleDeliveryParams{
+// visibleDelivery 在调用方的查询快照内校验成员身份、事件、端点与订阅归属。
+func visibleDelivery(ctx context.Context, db repo.DBTX, sc scope, deliveryID pgtype.UUID) (deliveryDetail, error) {
+	row, err := repo.New(db).GetVisibleDelivery(ctx, repo.GetVisibleDeliveryParams{
 		OrganisationID: sc.orgID, UserID: sc.userID, ProjectID: sc.projectID, DeliveryID: deliveryID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Delivery{}, errNotFound
+		return deliveryDetail{}, errNotFound
 	}
 	if err != nil {
-		return Delivery{}, err
+		return deliveryDetail{}, err
 	}
-	return publicDelivery(row.EventDelivery, row.EndpointName), nil
+	return detailOf(row.EventDelivery, row.EndpointName, row.EventType), nil
+}
+
+// deliveryDetail 为项目列表和详情增加调度信息，保留事件内列表的原有字段。
+type deliveryDetail struct {
+	Delivery
+	EventType   string     `json:"event_type"`
+	Generation  int32      `json:"generation"`
+	RetryCount  int32      `json:"retry_count"`
+	NextRetryAt *time.Time `json:"next_retry_at"`
+}
+
+// detailOf 只映射对成员公开的投递信息，排期之外的重试时间为空。
+func detailOf(row repo.EventDelivery, name, eventType string) deliveryDetail {
+	item := deliveryDetail{
+		Delivery: publicDelivery(row, name), EventType: eventType, Generation: row.Generation, RetryCount: row.RetryCount,
+	}
+	if row.NextRetryAt.Valid {
+		item.NextRetryAt = &row.NextRetryAt.Time
+	}
+	return item
+}
+
+type filters struct {
+	status, eventType pgtype.Text
+	endpointID        pgtype.UUID
+}
+
+// listProject 在同一快照内确认项目可见并读取满足全部条件的总数和当前页。
+func (s *Service) listProject(ctx context.Context, sc scope, f filters, limit int32, offset int64) ([]deliveryDetail, int64, error) {
+	var total int64
+	var rows []repo.ListProjectDeliveriesRow
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	// 空项目仍需校验成员资格，防止通过总数推断其他组织的数据。
+	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
+		_, err := projectrepo.New(tx).GetVisibleProject(ctx, projectrepo.GetVisibleProjectParams{
+			OrganisationID: sc.orgID, ID: sc.projectID, UserID: sc.userID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		q := repo.New(tx)
+		total, err = q.CountProjectDeliveries(ctx, repo.CountProjectDeliveriesParams{
+			ProjectID: sc.projectID, Status: f.status, EndpointID: f.endpointID, EventType: f.eventType,
+		})
+		if err != nil || offset >= total {
+			return err
+		}
+		rows, err = q.ListProjectDeliveries(ctx, repo.ListProjectDeliveriesParams{
+			ProjectID: sc.projectID, Status: f.status, EndpointID: f.endpointID, EventType: f.eventType,
+			PageLimit: limit, PageOffset: offset,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]deliveryDetail, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, detailOf(row.EventDelivery, row.EndpointName, row.EventType))
+	}
+	return items, total, nil
+}
+
+// attempts 将投递的可见性校验和各代尝试分页放在同一只读快照内。
+func (s *Service) attempts(ctx context.Context, sc scope, id pgtype.UUID, limit int32, offset int64) ([]deliveryattempts.Attempt, int64, error) {
+	var items []deliveryattempts.Attempt
+	var total int64
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	// 只有可见投递才能访问尝试记录，未开始执行的投递正常返回空页。
+	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
+		_, err := visibleDelivery(ctx, tx, sc, id)
+		if err != nil {
+			return err
+		}
+		items, total, err = deliveryattempts.List(ctx, tx, id, limit, offset)
+		return err
+	})
+	return items, total, err
 }

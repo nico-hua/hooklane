@@ -16,6 +16,7 @@ type Querier interface {
 	// 仅消费当前代次。Relay 完成入队但尚未确认时，允许领取并保留独立的 Outbox 发布租约。
 	ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (EventDelivery, error)
 	CountDeliveries(ctx context.Context, arg CountDeliveriesParams) (int64, error)
+	CountProjectDeliveries(ctx context.Context, arg CountProjectDeliveriesParams) (int64, error)
 	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error)
 	// 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
 	FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (FinishDeliveryRow, error)
@@ -24,6 +25,7 @@ type Querier interface {
 	GetVisibleDelivery(ctx context.Context, arg GetVisibleDeliveryParams) (GetVisibleDeliveryRow, error)
 	GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDParams) (pgtype.UUID, error)
 	ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]ListDeliveriesRow, error)
+	ListProjectDeliveries(ctx context.Context, arg ListProjectDeliveriesParams) ([]ListProjectDeliveriesRow, error)
 	// 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
 	LockDelivery(ctx context.Context, arg LockDeliveryParams) (LockDeliveryRow, error)
 	// 不等待其他调度实例，按部分索引的顺序锁定本批到期行。
@@ -34,6 +36,10 @@ type Querier interface {
 	LockExpiredDeliveries(ctx context.Context, batchSize int32) ([]LockExpiredDeliveriesRow, error)
 	// 先锁投递再修改 Outbox，若已有消费者持锁则留待下一轮检查。
 	LockPendingDelivery(ctx context.Context, arg LockPendingDeliveryParams) (pgtype.UUID, error)
+	// 只锁本项目内的投递。等待其他重放提交后，读取最新的状态和代次。
+	LockReplayDelivery(ctx context.Context, arg LockReplayDeliveryParams) (LockReplayDeliveryRow, error)
+	// 保留事件、地址和签名快照，新代次的业务重试预算从零开始。
+	ReplayDelivery(ctx context.Context, arg ReplayDeliveryParams) (ReplayDeliveryRow, error)
 	// 仅回收锁定时看到的那份租约，不能覆盖续期或其他代次的执行权。
 	ResetExpiredDeliveries(ctx context.Context, arg ResetExpiredDeliveriesParams) (int64, error)
 }

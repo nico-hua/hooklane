@@ -14,6 +14,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 在项目详情的“事件管理”中，创建者可以提交 JSON 事件，所有成员都可以按事件类型筛选，查看事件和投递详情。每个匹配的订阅生成一条“等待投递”的记录，保存当时的目标地址。相同请求用原幂等键重试会返回同一事件。
 
+“投递管理”支持按状态、端点和事件类型组合筛选。点击“只看死信”，打开详情可按时间倒序查看每次尝试的结果、耗时和脱敏摘要。仅创建者能[重新投递死信](docs/接口文档.md#手动重放死信)。确认前请核对历史目标地址和接收方幂等能力。重放保留原始事件、地址、签名密钥引用及全部历史，并重置自动重试次数。
+
 事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。
 
 **默认只发布任务。** 设置 `DELIVERY_CONSUMER_ENABLED=true` 后，Worker 会向投递创建时保存的公网目标地址发送 HTTP POST，并在 `delivery_attempts` 中记录每次尝试。开启前请核对已有积压任务的地址和数据。已有卷需先[升级数据库](docs/本地开发.md#初始化或升级数据库)。
@@ -93,7 +95,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/subscriptions/` | 端点订阅管理和项目内事件匹配 |
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
-| `internal/event_deliveries/` | 批量保存投递、查询目标地址快照和原子领取执行租约 |
+| `internal/event_deliveries/` | 投递查询、执行租约、结果回写、自动重试和死信重放 |
 | `cmd/worker/` | Worker 配置、生产者、消费者与故障恢复组件的装配和优雅停机 |
 | `internal/common/envconfig/` | API 和 Worker 共用的数据库配置读取逻辑 |
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |

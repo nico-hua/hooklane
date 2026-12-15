@@ -155,7 +155,10 @@ func (f orgFixture) eventRouting(t *testing.T) {
 	}
 	for _, row := range rows {
 		rec := f.call(ctx, "GET", base+"/deliveries/"+row.ID, owner.token, "")
-		if got := orgJSON[deliveryView](t, rec, 200); got != row || len(orgJSON[map[string]json.RawMessage](t, rec, 200)) != 9 {
+		fields := orgJSON[map[string]json.RawMessage](t, rec, 200)
+		if got := orgJSON[deliveryView](t, rec, 200); got != row || len(fields) != 13 ||
+			string(fields["event_type"]) != `"order.paid"` || string(fields["generation"]) != "1" ||
+			string(fields["retry_count"]) != "0" || string(fields["next_retry_at"]) != "null" {
 			t.Fatalf("投递详情未保留原快照：%s", rec.Body)
 		}
 	}
@@ -331,7 +334,8 @@ func (f orgFixture) eventScope(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("期望一条投递，实际为 %+v", rows)
 	}
-	for _, suffix := range []string{"/events", detail, detail + "/deliveries", "/deliveries/" + rows[0].ID} {
+	delivery := "/deliveries/" + rows[0].ID
+	for _, suffix := range []string{"/events", detail, detail + "/deliveries", "/deliveries", delivery, delivery + "/attempts"} {
 		url := base + suffix
 		owner := orgJSON[any](t, f.call(ctx, "GET", url, a.token, ""), 200)
 		member := orgJSON[any](t, f.call(ctx, "GET", url, b.token, ""), 200)
@@ -346,14 +350,25 @@ func (f orgFixture) eventScope(t *testing.T) {
 				expectOrgStatus(t, f.call(ctx, "GET", strings.Replace(url, id, "invalid", 1), a.token, ""), 400, "invalid_input")
 			}
 		}
-		if suffix != "/events" {
+		if suffix != "/events" && suffix != "/deliveries" {
 			for _, mismatch := range []string{other, projectBase(orgB, projectB)} {
 				expectOrgStatus(t, f.call(ctx, "GET", mismatch+suffix, a.token, ""), 404, "not_found")
 			}
 		}
 	}
+	replay := delivery + "/replay"
+	const body = `{"generation":1}`
+	expectOrgStatus(t, f.call(ctx, "POST", base+replay, "", body), 401, "invalid_token")
+	expectOrgStatus(t, f.call(ctx, "POST", base+replay, b.token, body), 403, "forbidden")
+	expectOrgStatus(t, f.call(ctx, "POST", base+replay, outsider.token, body), 404, "not_found")
+	for _, mismatch := range []string{wrong, other, projectBase(orgB, projectB)} {
+		expectOrgStatus(t, f.call(ctx, "POST", mismatch+replay, a.token, body), 404, "not_found")
+	}
+	for _, mismatch := range []string{other, projectBase(orgB, projectB)} {
+		pageJSON[deliveryView](t, f.call(ctx, "GET", mismatch+"/deliveries", a.token, ""), 0)
+	}
 	for _, query := range []string{"?limit=0", "?limit=101", "?offset=-1", "?offset=abc", "?limit=1&limit=2"} {
-		for _, list := range []string{path, base + detail + "/deliveries"} {
+		for _, list := range []string{path, base + detail + "/deliveries", base + "/deliveries", base + delivery + "/attempts"} {
 			expectOrgStatus(t, f.call(ctx, "GET", list+query, a.token, ""), 400, "invalid_input")
 		}
 	}
