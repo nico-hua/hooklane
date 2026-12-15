@@ -40,9 +40,9 @@ func TestRunHTTPExecutor(t *testing.T) {
 	}
 	closed := false
 	// 模拟初始化中途未取得可用执行器的情况。
-	err := run(ctx, logger, func(*eventdeliveries.Service, config) (consumer.Executor, func()) {
+	err := run(ctx, logger, func(*eventdeliveries.Service, config) (consumer.Executor, func() error) {
 		// 即使 Handler 构建失败，也应清理已经分配的资源。
-		return nil, func() { closed = true }
+		return nil, func() error { closed = true; return nil }
 	})
 	if err == nil || !strings.Contains(err.Error(), "执行器") || !closed {
 		t.Fatal("空执行器未被拒绝或启动失败后未清理资源")

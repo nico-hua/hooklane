@@ -9,12 +9,14 @@ import (
 )
 
 type Endpoint struct {
-	ID          pgtype.UUID
-	ProjectID   pgtype.UUID
-	Name        string
-	TargetUrl   string
-	Description string
-	Status      string
-	CreatedAt   pgtype.Timestamptz
-	UpdatedAt   pgtype.Timestamptz
+	ID             pgtype.UUID
+	ProjectID      pgtype.UUID
+	Name           string
+	TargetUrl      string
+	Description    string
+	Status         string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	RateLimit      int32
+	RateLimitBurst int32
 }

@@ -10,6 +10,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 “端点管理”列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。新建端点会生成独立的 Signing Secret，**仅在创建成功时展示一次**。请保存到接收端的密钥管理系统，按[Go 验签示例](docs/接口文档.md#webhook-接收方验签)校验 HMAC-SHA256。历史端点由创建者在详情中首次启用签名，已生成的投递保留原签名状态。
 
+创建者可以在创建或编辑端点时开启[端点限流](docs/接口文档.md#端点限流)。所有 Worker 按端点共享一个 Redis 令牌桶。每秒请求数控制长期平均速率，突发容量决定满桶时可立即放行的请求数。默认关闭，已有卷请先[升级数据库](docs/本地开发.md#初始化或升级数据库)。被限流的投递延后发布，不增加尝试序号和业务重试次数。
+
 在端点详情的“事件订阅”中，创建者可以按回车添加多个事件类型，或勾选“订阅全部事件”。端点和订阅均启用时才会匹配事件。
 
 在项目详情的“事件管理”中，创建者可以提交 JSON 事件，所有成员都可以按事件类型筛选，查看事件和投递详情。每个匹配的订阅生成一条“等待投递”的记录，保存当时的目标地址。相同请求用原幂等键重试会返回同一事件。
@@ -101,7 +103,8 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
 | `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
-| `internal/worker/executor/` | 在准备尝试和提交结果两个事务之间发起一次投递 |
+| `internal/ratelimit/` | Redis 令牌桶与原子扣减脚本，配置由端点管理 |
+| `internal/worker/executor/` | 在创建尝试前检查端点限流，在准备尝试和提交结果两个事务之间发起一次投递 |
 | `internal/worker/retry/`、`internal/event_deliveries/retry.go` | 消费者启动后定时扫描，按策略安排业务重试，到期后换代并创建新 Outbox |
 | `internal/dispatcher/` | 公网地址校验、Webhook 签名与请求、超时控制与响应脱敏 |
 | `internal/delivery_attempts/` | 记录每次尝试的序号、状态、耗时、响应码及摘要 |

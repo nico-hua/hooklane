@@ -180,6 +180,31 @@ func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesPara
 	return items, nil
 }
 
+const deferDelivery = `-- name: DeferDelivery :one
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    lock_token = NULL, locked_until = NULL, next_retry_at = NULL, updated_at = clock_timestamp()
+WHERE d.id = $1 AND d.status = 'processing'
+  AND d.generation = $2 AND d.lock_token = $3
+  AND d.locked_until > clock_timestamp()
+  AND NOT EXISTS (SELECT 1 FROM delivery_attempts AS a WHERE a.delivery_id = d.id AND a.generation = d.generation)
+RETURNING d.generation
+`
+
+type DeferDeliveryParams struct {
+	DeliveryID pgtype.UUID
+	Generation int32
+	LockToken  pgtype.UUID
+}
+
+// 等待发布行锁后重新核对实时租约。只允许尚未开始尝试的当前代次推迟执行。
+func (q *Queries) DeferDelivery(ctx context.Context, arg DeferDeliveryParams) (int32, error) {
+	row := q.db.QueryRow(ctx, deferDelivery, arg.DeliveryID, arg.Generation, arg.LockToken)
+	var generation int32
+	err := row.Scan(&generation)
+	return generation, err
+}
+
 const finishDelivery = `-- name: FinishDelivery :one
 UPDATE event_deliveries
 SET status = $1, lock_token = NULL, locked_until = NULL,
@@ -475,7 +500,8 @@ func (q *Queries) ListProjectDeliveries(ctx context.Context, arg ListProjectDeli
 const lockDelivery = `-- name: LockDelivery :one
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
-           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name
+           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
+           ep.rate_limit, ep.rate_limit_burst
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
     JOIN events AS ev ON ev.id = d.event_id
@@ -484,7 +510,7 @@ WITH locked AS MATERIALIZED (
     WHERE d.id = $1 AND o.id = $2
     FOR UPDATE OF d FOR SHARE OF o
 )
-SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+SELECT status, generation, outbox_status, outbox_generation, endpoint_name, rate_limit, rate_limit_burst,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked
 `
@@ -500,6 +526,8 @@ type LockDeliveryRow struct {
 	OutboxStatus     string
 	OutboxGeneration int32
 	EndpointName     string
+	RateLimit        int32
+	RateLimitBurst   int32
 	LeaseActive      bool
 }
 
@@ -513,6 +541,8 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 		&i.OutboxStatus,
 		&i.OutboxGeneration,
 		&i.EndpointName,
+		&i.RateLimit,
+		&i.RateLimitBurst,
 		&i.LeaseActive,
 	)
 	return i, err

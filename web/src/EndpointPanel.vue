@@ -10,7 +10,7 @@ import PanelTabs from './PanelTabs.vue'
 import StatusSwitch from './StatusSwitch.vue'
 import SubscriptionPanel from './SubscriptionPanel.vue'
 import { copyText, localTime } from './display'
-import { readSecret, type Endpoint, type EndpointChanges, type IssuedSecret } from './endpoints'
+import { readSecret, validRateValue, type Endpoint, type EndpointChanges, type IssuedSecret } from './endpoints'
 import { message } from './message'
 import { errorMessage } from './organisations'
 import { APIError, type SessionRequest } from './session'
@@ -41,6 +41,7 @@ function list(query: URLSearchParams, signal: AbortSignal) {
 function isEndpoint(value: Endpoint | null): value is Endpoint {
   return !!value && value.project_id === props.projectId && typeof value.id === 'string' && typeof value.name === 'string' &&
     typeof value.target_url === 'string' && typeof value.description === 'string' && typeof value.updated_at === 'string' &&
+    ((value.rate_limit === 0 && value.rate_limit_burst === 0) || (validRateValue(value.rate_limit) && validRateValue(value.rate_limit_burst))) &&
     typeof value.signing_enabled === 'boolean' && typeof value.created_at === 'string' && (value.status === 'active' || value.status === 'disabled')
 }
 
@@ -251,6 +252,12 @@ onBeforeUnmount(() => {
           <dt>描述</dt><dd class="endpoint-description">{{ detail.description || '—' }}</dd>
           <dt>状态</dt>
           <dd><StatusSwitch :status="detail.status" :label="detail.name + ' 启用状态'" :writable="writable" :busy="busy" @toggle="toggleStatus(detail)" /></dd>
+          <dt>限流状态</dt>
+          <dd>{{ detail.rate_limit ? '已启用限流' : '未启用限流' }}</dd>
+          <template v-if="detail.rate_limit">
+            <dt>每秒请求数</dt><dd>{{ detail.rate_limit }} QPS</dd>
+            <dt>突发容量</dt><dd>{{ detail.rate_limit_burst }} 次</dd>
+          </template>
           <dt>签名状态</dt>
           <dd>
             {{ detail.signing_enabled ? '已启用' : '未启用' }}

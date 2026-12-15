@@ -5,6 +5,8 @@ export interface Endpoint {
   target_url: string
   description: string
   signing_enabled: boolean
+  rate_limit: number
+  rate_limit_burst: number
   status: 'active' | 'disabled'
   created_at: string
   updated_at: string
@@ -23,7 +25,13 @@ export function readSecret(value: IssuedSecret, id: string) {
   return value.secret
 }
 
-export type EndpointChanges = Partial<Pick<Endpoint, 'name' | 'target_url' | 'description' | 'status'>>
+export type EndpointChanges = Partial<Pick<Endpoint, 'name' | 'target_url' | 'description' | 'status' | 'rate_limit' | 'rate_limit_burst'>>
+
+export const maxRateValue = 10000
+
+export function validRateValue(value: number) {
+  return Number.isInteger(value) && value > 0 && value <= maxRateValue
+}
 
 export function validTargetURL(value: string) {
   if (!/^https?:\/\//i.test(value) || /[#\s\\]/u.test(value) || Array.from(value).length > 2048) return false

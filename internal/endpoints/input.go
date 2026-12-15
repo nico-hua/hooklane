@@ -1,6 +1,7 @@
 package endpoints
 
 import (
+	"encoding/json"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -8,27 +9,43 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/net/idna"
 )
 
 var hostnameProfile = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
 
-// fields 以指针区分省略的字段和调用者指定的空描述。
+// fields 区分省略的字段、显式清空的描述和用于关闭限流的零值。
 type fields struct {
-	name        *string
-	targetURL   *string
-	description *string
-	status      *string
+	name             *string
+	targetURL        *string
+	description      *string
+	status           *string
+	rateLimit, burst pgtype.Int4
 }
 
 // parseFields 校验写入契约，创建时要求名称和地址，由数据库设置初始状态。
-func parseFields(input map[string]*string, create bool) (fields, error) {
+func parseFields(input map[string]json.RawMessage, create bool) (fields, error) {
 	var result fields
 	if len(input) == 0 {
 		return fields{}, errInput
 	}
-	for key, value := range input {
-		if value == nil || !utf8.ValidString(*value) || strings.ContainsRune(*value, 0) {
+	for key, raw := range input {
+		if key == "rate_limit" || key == "rate_limit_burst" {
+			n, err := strconv.ParseInt(string(raw), 10, 32)
+			if err != nil || n < 0 || n > 10000 {
+				return fields{}, errInput
+			}
+			number := pgtype.Int4{Int32: int32(n), Valid: true}
+			if key == "rate_limit" {
+				result.rateLimit = number
+			} else {
+				result.burst = number
+			}
+			continue
+		}
+		var value *string
+		if json.Unmarshal(raw, &value) != nil || value == nil || !utf8.ValidString(*value) || strings.ContainsRune(*value, 0) {
 			return fields{}, errInput
 		}
 		switch key {
@@ -58,6 +75,10 @@ func parseFields(input map[string]*string, create bool) (fields, error) {
 		}
 	}
 	if create && (result.name == nil || result.targetURL == nil) {
+		return fields{}, errInput
+	}
+	// 创建时缺省值为零。单字段更新由数据库按锁定行合并后检查，避免读取旧配置。
+	if (create || (result.rateLimit.Valid && result.burst.Valid)) && (result.rateLimit.Int32 == 0) != (result.burst.Int32 == 0) {
 		return fields{}, errInput
 	}
 	return result, nil

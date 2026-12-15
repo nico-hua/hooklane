@@ -91,6 +91,26 @@ func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (i
 	return result.RowsAffected(), nil
 }
 
+const createDeferredOutbox = `-- name: CreateDeferredOutbox :execrows
+INSERT INTO outbox_events (delivery_id, generation, available_at)
+VALUES ($1, $2, clock_timestamp() + $3::interval)
+`
+
+type CreateDeferredOutboxParams struct {
+	DeliveryID pgtype.UUID
+	Generation int32
+	Delay      pgtype.Interval
+}
+
+// 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
+func (q *Queries) CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOutboxParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createDeferredOutbox, arg.DeliveryID, arg.Generation, arg.Delay)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createNextOutboxes = `-- name: CreateNextOutboxes :many
 INSERT INTO outbox_events (delivery_id, generation)
 SELECT id, generation FROM event_deliveries

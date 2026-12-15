@@ -90,6 +90,11 @@ UPDATE outbox_events
 SET status = 'closed', lock_token = NULL, locked_until = NULL, updated_at = clock_timestamp()
 WHERE id = ANY(sqlc.arg(outbox_ids)::uuid[]) AND status IN ('ready', 'leased', 'published');
 
+-- name: CreateDeferredOutbox :execrows
+-- 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
+INSERT INTO outbox_events (delivery_id, generation, available_at)
+VALUES (sqlc.arg(delivery_id), sqlc.arg(generation), clock_timestamp() + sqlc.arg(delay)::interval);
+
 -- name: CreateNextOutboxes :many
 -- 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
 INSERT INTO outbox_events (delivery_id, generation)

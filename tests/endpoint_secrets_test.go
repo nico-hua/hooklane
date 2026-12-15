@@ -75,7 +75,8 @@ func (f orgFixture) endpointSecrets(t *testing.T) {
 		orgJSON[fields](t, f.call(ctx, "GET", detail, owner.token, ""), 200),
 		orgJSON[fields](t, f.call(ctx, "PATCH", detail, owner.token, `{"name":"已改名"}`), 200),
 	} {
-		if len(row) != 9 || string(row["signing_enabled"]) != "true" || row["secret"] != nil || row["secret_ciphertext"] != nil {
+		if len(row) != 11 || string(row["rate_limit"]) != "0" || string(row["rate_limit_burst"]) != "0" ||
+			string(row["signing_enabled"]) != "true" || row["secret"] != nil || row["secret_ciphertext"] != nil {
 			t.Fatal("普通响应字段不符合公开契约")
 		}
 	}

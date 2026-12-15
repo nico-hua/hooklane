@@ -9,6 +9,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/ratelimit"
 )
 
 // WriteReserve 从任务的剩余时间中为结果事务留出的最少时间。
@@ -24,14 +25,15 @@ type Executor struct {
 	secrets    *endpointsecrets.Service
 	deliveries *eventdeliveries.Service
 	sender     Sender
+	limiter    *ratelimit.Limiter
 }
 
-// New 借用 Worker 管理的投递服务、共享 HTTP 客户端和密钥服务。
-func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointsecrets.Service) *Executor {
-	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets}
+// New 借用 Worker 管理的投递服务、共享 HTTP 客户端、密钥服务和端点限流器。
+func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointsecrets.Service, limiter *ratelimit.Limiter) *Executor {
+	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets, limiter: limiter}
 }
 
-// Execute 先提交尝试再发送。只要终态或重试计划已持久化，就正常确认本代队列任务。
+// Execute 先检查端点额度，再提交尝试并发送。延期、终态或重试计划提交后即可确认本代队列任务。
 func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) error {
 	work := ctx
 	if deadline, ok := ctx.Deadline(); ok {
@@ -41,6 +43,13 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 	}
 	if err := work.Err(); err != nil {
 		return err
+	}
+	// 领取事务已提交。只有拿到令牌才创建尝试，Redis 异常也通过新代次延期。
+	if lease.RateLimit != 0 || lease.RateLimitBurst != 0 {
+		allowed, wait, err := e.limiter.Allow(work, lease.Delivery.EndpointID, lease.RateLimit, lease.RateLimitBurst)
+		if err != nil || !allowed {
+			return e.deliveries.DeferDelivery(ctx, lease, wait, err != nil)
+		}
 	}
 	item, started, err := e.deliveries.StartExecution(work, lease)
 	if err != nil || !started {

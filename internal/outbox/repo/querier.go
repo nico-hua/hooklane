@@ -15,6 +15,8 @@ type Querier interface {
 	ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error)
 	// 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
 	CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error)
+	// 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
+	CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOutboxParams) (int64, error)
 	// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
 	CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateNextOutboxesRow, error)
 	CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error)

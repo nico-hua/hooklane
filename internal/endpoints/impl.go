@@ -36,6 +36,8 @@ func NewService(pool *pgxpool.Pool, secrets *endpointsecrets.Service) *Service {
 // Endpoint 是组织成员可查看的端点配置。
 type Endpoint struct {
 	SigningEnabled bool      `json:"signing_enabled"`
+	RateLimit      int32     `json:"rate_limit"`
+	RateLimitBurst int32     `json:"rate_limit_burst"`
 	ID             string    `json:"id"`
 	ProjectID      string    `json:"project_id"`
 	Name           string    `json:"name"`
@@ -51,6 +53,7 @@ func publicEndpoint(row repo.Endpoint, enabled bool) Endpoint {
 	return Endpoint{
 		ID: row.ID.String(), ProjectID: row.ProjectID.String(), Name: row.Name,
 		TargetURL: row.TargetUrl, Description: row.Description, Status: row.Status,
+		RateLimit: row.RateLimit, RateLimitBurst: row.RateLimitBurst,
 		SigningEnabled: enabled, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
 	}
 }
@@ -87,8 +90,13 @@ func (s *Service) withOwner(ctx context.Context, sc scope, write func(pgx.Tx) er
 		return errNotFound
 	}
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "endpoints_project_name_key" {
-		return errNameTaken
+	if errors.As(err, &pgErr) {
+		switch {
+		case pgErr.Code == "23505" && pgErr.ConstraintName == "endpoints_project_name_key":
+			return errNameTaken
+		case pgErr.Code == "23514" && pgErr.ConstraintName == "endpoints_rate_limit_check":
+			return errInput
+		}
 	}
 	return err
 }
@@ -106,6 +114,7 @@ func (s *Service) create(ctx context.Context, sc scope, changes fields) (created
 	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
 		row, err := repo.New(tx).CreateEndpoint(ctx, repo.CreateEndpointParams{
 			ProjectID: sc.projectID, Name: *changes.name, TargetUrl: *changes.targetURL, Description: optionalText(changes.description).String,
+			RateLimit: changes.rateLimit.Int32, RateLimitBurst: changes.burst.Int32,
 		})
 		if err != nil {
 			return err
@@ -144,6 +153,7 @@ func (s *Service) update(ctx context.Context, sc scope, changes fields) (Endpoin
 		row, err := q.UpdateEndpoint(ctx, repo.UpdateEndpointParams{
 			ProjectID: sc.projectID, ID: sc.endpointID, Name: optionalText(changes.name), TargetUrl: optionalText(changes.targetURL),
 			Description: optionalText(changes.description), Status: optionalText(changes.status),
+			RateLimit: changes.rateLimit, RateLimitBurst: changes.burst,
 		})
 		if err != nil {
 			return err

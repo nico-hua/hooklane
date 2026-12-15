@@ -67,7 +67,7 @@ func (c consumerFixture) startConsumerWithPolicy(t *testing.T, d *dispatcher.Dis
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
+	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets, c.testLimiter(t)), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,8 @@ type Querier interface {
 	CountDeliveries(ctx context.Context, arg CountDeliveriesParams) (int64, error)
 	CountProjectDeliveries(ctx context.Context, arg CountProjectDeliveriesParams) (int64, error)
 	CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error)
+	// 等待发布行锁后重新核对实时租约。只允许尚未开始尝试的当前代次推迟执行。
+	DeferDelivery(ctx context.Context, arg DeferDeliveryParams) (int32, error)
 	// 尝试结果写入可能遇到锁等待，在释放执行权前再次确认租约仍有效。
 	FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (FinishDeliveryRow, error)
 	// 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。

@@ -24,16 +24,18 @@ func (q *Queries) CountEndpoints(ctx context.Context, projectID pgtype.UUID) (in
 }
 
 const createEndpoint = `-- name: CreateEndpoint :one
-INSERT INTO endpoints (project_id, name, target_url, description)
-VALUES ($1, $2, $3, $4)
-RETURNING id, project_id, name, target_url, description, status, created_at, updated_at
+INSERT INTO endpoints (project_id, name, target_url, description, rate_limit, rate_limit_burst)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst
 `
 
 type CreateEndpointParams struct {
-	ProjectID   pgtype.UUID
-	Name        string
-	TargetUrl   string
-	Description string
+	ProjectID      pgtype.UUID
+	Name           string
+	TargetUrl      string
+	Description    string
+	RateLimit      int32
+	RateLimitBurst int32
 }
 
 func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) (Endpoint, error) {
@@ -42,6 +44,8 @@ func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) 
 		arg.Name,
 		arg.TargetUrl,
 		arg.Description,
+		arg.RateLimit,
+		arg.RateLimitBurst,
 	)
 	var i Endpoint
 	err := row.Scan(
@@ -53,12 +57,14 @@ func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) 
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateLimit,
+		&i.RateLimitBurst,
 	)
 	return i, err
 }
 
 const getVisibleEndpoint = `-- name: GetVisibleEndpoint :one
-SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, (k.id IS NOT NULL)::boolean AS signing_enabled
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, (k.id IS NOT NULL)::boolean AS signing_enabled
 FROM endpoints AS e
 LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 JOIN projects AS p ON p.id = e.project_id
@@ -96,6 +102,8 @@ func (q *Queries) GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpoint
 		&i.Endpoint.Status,
 		&i.Endpoint.CreatedAt,
 		&i.Endpoint.UpdatedAt,
+		&i.Endpoint.RateLimit,
+		&i.Endpoint.RateLimitBurst,
 		&i.SigningEnabled,
 	)
 	return i, err
@@ -113,7 +121,7 @@ func (q *Queries) HasEndpointSecret(ctx context.Context, endpointID pgtype.UUID)
 }
 
 const listEndpoints = `-- name: ListEndpoints :many
-SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, (k.id IS NOT NULL)::boolean AS signing_enabled
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, (k.id IS NOT NULL)::boolean AS signing_enabled
 FROM endpoints AS e
 LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 WHERE e.project_id = $1
@@ -150,6 +158,8 @@ func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([
 			&i.Endpoint.Status,
 			&i.Endpoint.CreatedAt,
 			&i.Endpoint.UpdatedAt,
+			&i.Endpoint.RateLimit,
+			&i.Endpoint.RateLimitBurst,
 			&i.SigningEnabled,
 		); err != nil {
 			return nil, err
@@ -199,18 +209,22 @@ SET name = COALESCE($1::text, name),
     target_url = COALESCE($2::text, target_url),
     description = COALESCE($3::text, description),
     status = COALESCE($4::text, status),
+    rate_limit = COALESCE($5::integer, rate_limit),
+    rate_limit_burst = COALESCE($6::integer, rate_limit_burst),
     updated_at = clock_timestamp()
-WHERE project_id = $5 AND id = $6
-RETURNING id, project_id, name, target_url, description, status, created_at, updated_at
+WHERE project_id = $7 AND id = $8
+RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst
 `
 
 type UpdateEndpointParams struct {
-	Name        pgtype.Text
-	TargetUrl   pgtype.Text
-	Description pgtype.Text
-	Status      pgtype.Text
-	ProjectID   pgtype.UUID
-	ID          pgtype.UUID
+	Name           pgtype.Text
+	TargetUrl      pgtype.Text
+	Description    pgtype.Text
+	Status         pgtype.Text
+	RateLimit      pgtype.Int4
+	RateLimitBurst pgtype.Int4
+	ProjectID      pgtype.UUID
+	ID             pgtype.UUID
 }
 
 func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) (Endpoint, error) {
@@ -219,6 +233,8 @@ func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) 
 		arg.TargetUrl,
 		arg.Description,
 		arg.Status,
+		arg.RateLimit,
+		arg.RateLimitBurst,
 		arg.ProjectID,
 		arg.ID,
 	)
@@ -232,6 +248,8 @@ func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) 
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RateLimit,
+		&i.RateLimitBurst,
 	)
 	return i, err
 }

@@ -11,7 +11,8 @@ RETURNING id;
 -- 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
-           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name
+           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
+           ep.rate_limit, ep.rate_limit_burst
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
     JOIN events AS ev ON ev.id = d.event_id
@@ -20,7 +21,7 @@ WITH locked AS MATERIALIZED (
     WHERE d.id = sqlc.arg(delivery_id) AND o.id = sqlc.arg(outbox_id)
     FOR UPDATE OF d FOR SHARE OF o
 )
-SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+SELECT status, generation, outbox_status, outbox_generation, endpoint_name, rate_limit, rate_limit_burst,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked;
 
@@ -68,6 +69,17 @@ WHERE id = sqlc.arg(delivery_id) AND status = 'processing'
   AND generation = sqlc.arg(generation) AND lock_token = sqlc.arg(lock_token)
   AND locked_until > clock_timestamp()
 RETURNING retry_count, next_retry_at;
+
+-- name: DeferDelivery :one
+-- 等待发布行锁后重新核对实时租约。只允许尚未开始尝试的当前代次推迟执行。
+UPDATE event_deliveries AS d
+SET status = 'pending', generation = d.generation + 1,
+    lock_token = NULL, locked_until = NULL, next_retry_at = NULL, updated_at = clock_timestamp()
+WHERE d.id = sqlc.arg(delivery_id) AND d.status = 'processing'
+  AND d.generation = sqlc.arg(generation) AND d.lock_token = sqlc.arg(lock_token)
+  AND d.locked_until > clock_timestamp()
+  AND NOT EXISTS (SELECT 1 FROM delivery_attempts AS a WHERE a.delivery_id = d.id AND a.generation = d.generation)
+RETURNING d.generation;
 
 -- name: LockDueRetries :many
 -- 不等待其他调度实例，按部分索引的顺序锁定本批到期行。

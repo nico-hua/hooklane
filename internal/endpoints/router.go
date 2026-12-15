@@ -1,6 +1,7 @@
 package endpoints
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -67,7 +68,7 @@ func (h handler) save(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input map[string]*string
+	var input map[string]json.RawMessage
 	// 32 KiB 足以容纳最大合法字段组合，包括以 UTF-16 代理对转义的 Unicode 文本。
 	if !httpapi.ReadLimitedInput(c, &input, 32<<10) {
 		h.fail(c, errInput)

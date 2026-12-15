@@ -94,7 +94,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	c.expireAttemptLease(ctx, t, first)
 	probe := &attemptSender{}
 	service := eventdeliveries.NewService(c.pool)
-	if err := executor.New(service, probe, c.secrets).Execute(ctx, first); err != nil || probe.calls.Load() != 0 {
+	if err := executor.New(service, probe, c.secrets, nil).Execute(ctx, first); err != nil || probe.calls.Load() != 0 {
 		t.Fatalf("过期租约不应发送请求，错误 %v", err)
 	}
 	second := c.recoverAttemptLease(ctx, t, first)
@@ -104,7 +104,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	// 等待发送开始后，主协程在旧响应返回前触发恢复。
 	go func() {
 		defer close(done)
-		lateErr = executor.New(service, paused, c.secrets).Execute(ctx, second)
+		lateErr = executor.New(service, paused, c.secrets, nil).Execute(ctx, second)
 	}()
 	// 断言中途失败也要取消并回收执行协程，再释放测试容器。
 	defer func() {
@@ -120,7 +120,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	}
 
 	c.assertOpenAttempt(ctx, t, second, "published")
-	if err := executor.New(service, probe, c.secrets).Execute(ctx, second); err != nil || probe.calls.Load() != 0 {
+	if err := executor.New(service, probe, c.secrets, nil).Execute(ctx, second); err != nil || probe.calls.Load() != 0 {
 		t.Fatalf("同一执行权重复调用不应再次发送，错误 %v", err)
 	}
 	c.expireAttemptLease(ctx, t, second)
@@ -140,7 +140,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	if err != nil || !intact {
 		t.Fatalf("旧响应覆盖了中断记录或新代次的执行权，错误 %v", err)
 	}
-	if err := executor.New(service, probe, c.secrets).Execute(ctx, third); err != nil || probe.calls.Load() != 1 {
+	if err := executor.New(service, probe, c.secrets, nil).Execute(ctx, third); err != nil || probe.calls.Load() != 1 {
 		t.Fatalf("第三代应正常发送一次，错误 %v", err)
 	}
 	err = c.pool.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER
@@ -159,7 +159,7 @@ func TestAttemptRollback(t *testing.T) {
 	row, _ := c.enqueueLeased(ctx, t, "attempt-rollback")
 	lease := c.claimAttemptLease(ctx, t, row.ID, row.DeliveryID, 1)
 	probe := &attemptSender{}
-	exec := executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets)
+	exec := executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets, nil)
 	if _, err := c.pool.Exec(ctx, "ALTER TABLE delivery_attempts ADD CONSTRAINT reject_creation CHECK (status <> 'processing')"); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestAttemptSkippedDelivery(t *testing.T) {
 		}
 	}()
 	probe := &attemptSender{}
-	err = executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets).Execute(ctx, lease)
+	err = executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets, nil).Execute(ctx, lease)
 	if err == nil || probe.calls.Load() != 1 {
 		t.Fatal("租约有效时跳过结果写入必须返回内部错误")
 	}
@@ -256,7 +256,7 @@ func TestAttemptExpiredDuringCommit(t *testing.T) {
 		}
 	}()
 	probe := &attemptSender{}
-	err = executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets).Execute(ctx, lease)
+	err = executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets, nil).Execute(ctx, lease)
 	if err != nil || probe.calls.Load() != 1 {
 		t.Fatalf("发送后失去执行权应幂等结束，错误 %v", err)
 	}
@@ -271,7 +271,7 @@ func TestAttemptBeforePublish(t *testing.T) {
 	row, _ := c.enqueueLeased(ctx, t, "attempt-before-publish")
 	lease := c.claimAttemptLease(ctx, t, row.ID, row.DeliveryID, 1)
 	probe := &attemptSender{}
-	exec := executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets)
+	exec := executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets, nil)
 	wrong := lease
 	wrong.LockToken = row.LockToken
 	if err := exec.Execute(ctx, wrong); err != nil || probe.calls.Load() != 0 {

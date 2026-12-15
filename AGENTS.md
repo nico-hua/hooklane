@@ -32,6 +32,7 @@
 - `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。生产者和消费者共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
 - `internal/event_deliveries/retry.go` 维护 HTTP 业务重试策略和到期换代事务。仅在结果事务安排新重试时增加 `retry_count`。随消费者运行的 `internal/worker/retry/` 扫描已有排期，即使关闭新重试也要处理已排期任务。调度和 Recovery 仅在数据库内推进代次、创建 Outbox，发布由 Relay 负责。
 - `internal/worker/recovery/` 默认关闭，分别扫描已发布但仍待领取的投递和执行租约已过期的投递。事务外核验 Redis，事务内先锁投递再锁 Outbox。任务丢失时重置同代 Outbox，执行租约过期时原子关闭旧代、推进投递代次并创建新任务。恢复后统一由 Relay 发布。
+- `internal/ratelimit/` 使用 Redis 时钟和 Lua 按端点扣减令牌。执行器在领取提交后、创建尝试前检查限流。额度不足或限流服务异常时由 `internal/event_deliveries/defer.go` 原子换代并推迟 Outbox，不消耗尝试序号或重试次数。禁止在数据库事务中等待 Redis。
 - `internal/worker/executor/` 在尝试提交后调用 `internal/dispatcher/`，HTTP 期间不持有事务。执行结果与恢复流程均按 Delivery → Outbox → Attempt 加锁，回写以数据库实时时钟核验执行权。`internal/delivery_attempts/` 只保存脱敏摘要，尝试序号独立于调度代次。真实消费默认关闭，本地验收通过隔离队列和测试拨号访问 httptest。
 - `api/router.go` 的 `NewRouter` 组装 Gin Engine、版本前缀、后台 JWT 和外部 API Key 两个独立鉴权分组。各模块在自己的 `router.go` 注册相对路径，完整 HTTP 链路的测试复用生产路由入口。
 - `internal/` 下的 `users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/`、`endpoints/`、`subscriptions/`、`api_keys/`、`events/`、`event_deliveries/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。用户认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。

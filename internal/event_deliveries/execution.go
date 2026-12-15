@@ -42,7 +42,7 @@ type executionLock struct {
 	retryCount           int32
 }
 
-// lockExecution 两个短事务均先锁投递并核验实时租约，再锁同代调度，最后才允许写入尝试。
+// lockExecution 开始、结束和限流延期均先锁投递并核验实时租约，再锁同代调度。
 func lockExecution(ctx context.Context, tx pgx.Tx, lease Lease) (executionLock, error) {
 	var locked executionLock
 	if err := locked.deliveryID.Scan(lease.Delivery.ID); err != nil {

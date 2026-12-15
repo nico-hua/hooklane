@@ -20,6 +20,8 @@ const endpointURL = "https://hooks.example.com/events"
 const newEndpoint = `{"name":"订单","target_url":"https://hooks.example.com/events"}`
 
 type endpointView struct {
+	RateLimit      int32     `json:"rate_limit"`
+	RateLimitBurst int32     `json:"rate_limit_burst"`
 	SigningEnabled bool      `json:"signing_enabled"`
 	ID             string    `json:"id"`
 	ProjectID      string    `json:"project_id"`
@@ -56,8 +58,9 @@ func (f orgFixture) endpointLifecycle(t *testing.T) {
 	created := f.competingPosts(ctx, [2]string{path, path}, owner.token, newEndpoint)
 	result := created[oneWinner(t, created, 201, "endpoint_name_taken")]
 	fields := orgJSON[map[string]json.RawMessage](t, result, 201)
-	if len(fields) != 10 || string(fields["signing_enabled"]) != "true" || fields["secret"] == nil || string(fields["description"]) != `""` {
-		t.Fatal("创建响应应含九个公开字段和一次性密钥，默认描述为空字符串")
+	if len(fields) != 12 || string(fields["rate_limit"]) != "0" || string(fields["rate_limit_burst"]) != "0" ||
+		string(fields["signing_enabled"]) != "true" || fields["secret"] == nil || string(fields["description"]) != `""` {
+		t.Fatal("创建响应应含十一个公开字段和一次性密钥，默认描述为空且不限流")
 	}
 	e := orgJSON[endpointView](t, result, 201)
 	if e.ID == "" || e.ProjectID != project || e.Name != "订单" || e.TargetURL != endpointURL ||
@@ -139,7 +142,11 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	}
 	sibling := createdID(t, f.call(ctx, "POST", orgPath+"/"+orgA+"/projects", ownerA.token, `{"name":"同组织第二个项目"}`))
 	pathA, pathB, siblingPath := endpointPath(orgA, projectA), endpointPath(orgB, projectB), endpointPath(orgA, sibling)
-	a := orgJSON[endpointView](t, f.call(ctx, "POST", pathA, ownerA.token, newEndpoint), 201)
+	const limited = `{"name":"订单","target_url":"https://hooks.example.com/events","rate_limit":20,"rate_limit_burst":40}`
+	a := orgJSON[endpointView](t, f.call(ctx, "POST", pathA, ownerA.token, limited), 201)
+	if a.RateLimit != 20 || a.RateLimitBurst != 40 {
+		t.Fatal("创建响应未返回端点限流参数")
+	}
 	b := orgJSON[endpointView](t, f.call(ctx, "POST", pathB, ownerB.token, newEndpoint), 201)
 	other := orgJSON[endpointView](t, f.call(ctx, "POST", siblingPath, ownerA.token, newEndpoint), 201)
 	if other.Name != a.Name || other.ID == a.ID || other.ProjectID != sibling || b.Name != a.Name || b.ProjectID != projectB {
@@ -160,6 +167,7 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	const create = `{"name":"另一个端点","target_url":"https://hooks.example.com/new"}`
 	expectOrgStatus(t, f.call(ctx, "POST", pathA, ownerB.token, create), 403, "forbidden")
 	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerB.token, patch), 403, "forbidden")
+	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerB.token, `{"rate_limit":1}`), 403, "forbidden")
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", pathA, ""}, {"POST", pathA, create}, {"GET", detail, ""}, {"PATCH", detail, patch},
 	} {
@@ -182,6 +190,19 @@ func (f orgFixture) endpointScope(t *testing.T) {
 		if len(rows) != 1 || rows[0] != check.want {
 			t.Fatalf("拒绝越权操作后端点发生变化：%+v", rows)
 		}
+	}
+	changed := orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit":8}`), 200)
+	if changed.RateLimit != 8 || changed.RateLimitBurst != 40 || changed.TargetURL != a.TargetURL {
+		t.Fatal("更新速率不应覆盖容量或地址")
+	}
+	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit":0}`), 400, "invalid_input")
+	changed = orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit_burst":4}`), 200)
+	if changed.RateLimit != 8 || changed.RateLimitBurst != 4 {
+		t.Fatal("部分更新未保留原速率")
+	}
+	off := orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit":0,"rate_limit_burst":0}`), 200)
+	if off.RateLimit != 0 || off.RateLimitBurst != 0 || !off.SigningEnabled {
+		t.Fatal("关闭限流不应影响签名")
 	}
 }
 
@@ -261,6 +282,8 @@ func (f orgFixture) endpointInput(t *testing.T) {
 	for _, bad := range []string{
 		`{}`, `{"id":"ignored"}`, `{"created_at":"2026-01-01T00:00:00Z"}`, `{"status":"paused"}`,
 		`{"description":null}`, `{"target_url":null}`, `{"name":null}`, `{"status":null}`,
+		`{"rate_limit":10}`, `{"rate_limit_burst":1}`, `{"rate_limit":true}`, `{"rate_limit_burst":null}`,
+		`{"rate_limit":"5","rate_limit_burst":2}`, `{"rate_limit":1,"rate_limit_burst":10001}`,
 	} {
 		expectOrgStatus(t, f.call(ctx, "PATCH", detail, owner.token, bad), 400, "invalid_input")
 	}

@@ -50,13 +50,23 @@ func TestParseFields(t *testing.T) {
 		{`{"description":null}`, false, false},
 		{`{"name":"　 "}`, false, false},
 		{`{"status":"pending"}`, false, false},
+		{`{"rate_limit":1,"rate_limit_burst":10000}`, false, true},
+		{`{"name":"n","target_url":"http://localhost","rate_limit":10}`, true, false},
+		{`{"rate_limit":0,"rate_limit_burst":1}`, false, false},
+		{`{"rate_limit":null}`, false, false},
+		{`{"rate_limit":"10"}`, false, false},
+		{`{"rate_limit":1.5}`, false, false},
+		{`{"rate_limit":-1}`, false, false},
+		{`{"rate_limit_burst":true}`, false, false},
+		{`{"rate_limit_burst":10001}`, false, false},
+		{`{"name":123}`, false, false},
 		{`{"project_id":"x"}`, false, false},
 		{`{"NAME":"n"}`, false, false},
 		{`{"description":"\u0000"}`, false, false},
 		{`{"name":"` + strings.Repeat("界", 101) + `"}`, false, false},
 		{`{"description":"` + strings.Repeat("界", 501) + `"}`, false, false},
 	} {
-		var data map[string]*string
+		var data map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(tc.body), &data); err != nil {
 			t.Fatal(err)
 		}
@@ -71,10 +81,11 @@ func TestParseFields(t *testing.T) {
 			t.Errorf("%.80s 错误为 %v", tc.body, err)
 			continue
 		}
-		if v := data["name"]; v != nil && (got.name == nil || *got.name != strings.TrimSpace(*v)) {
+		var value string
+		if v := data["name"]; v != nil && (json.Unmarshal(v, &value) != nil || got.name == nil || *got.name != strings.TrimSpace(value)) {
 			t.Error("名称首尾空白未规范化")
 		}
-		if v := data["description"]; v != nil && (got.description == nil || *got.description != *v) {
+		if v := data["description"]; v != nil && (json.Unmarshal(v, &value) != nil || got.description == nil || *got.description != value) {
 			t.Error("描述未保留请求的显式文本")
 		}
 	}

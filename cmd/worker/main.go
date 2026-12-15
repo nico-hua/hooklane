@@ -10,15 +10,18 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/ratelimit"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
 	"github.com/nico-hua/hooklane/internal/worker/retry"
+	"github.com/redis/go-redis/v9"
 )
 
 // main 监听退出信号，只有显式开启消费时才装配真实 HTTP 执行器。
@@ -36,12 +39,21 @@ func main() {
 	logger.Info("Worker 已停止")
 }
 
-type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, func())
+type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, func() error)
 
-// newHTTPExecutor 为整个进程创建一个 HTTP 连接池，消费者退出后由 Worker 释放空闲连接。
-func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func()) {
+// newHTTPExecutor 为消费协程创建共享的 HTTP 和限流连接池，限流命令超时后不自动重试，避免重复扣减令牌。
+func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func() error) {
 	client := dispatcher.New(cfg.httpTimeout, cfg.responseMaxBytes)
-	return executor.New(service, client, cfg.secrets), client.CloseIdleConnections
+	rdb := redis.NewClient(&redis.Options{
+		Addr: cfg.redis.Addr, Password: cfg.redis.Password, DB: cfg.redis.DB,
+		MaxRetries: -1, ContextTimeoutEnabled: true, PoolTimeout: time.Second,
+		DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
+	})
+	// 在消费者完全排空后释放连接，启动中途失败也走同一路径。
+	return executor.New(service, client, cfg.secrets, ratelimit.New(rdb)), func() error {
+		client.CloseIdleConnections()
+		return rdb.Close()
+	}
 }
 
 // run 按启用的组件装配依赖，启动失败或在途任务全部退出后释放连接池。
@@ -102,9 +114,14 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 		if err != nil {
 			return err
 		}
-		exec, closeIdle := buildExecutor(service, cfg)
-		if closeIdle != nil {
-			defer closeIdle()
+		exec, closeExecutor := buildExecutor(service, cfg)
+		if closeExecutor != nil {
+			// 关闭错误仅记录资源名称，避免连接参数进入日志。
+			defer func() {
+				if closeErr := closeExecutor(); closeErr != nil {
+					err = errors.Join(err, errors.New("关闭投递执行器连接失败"))
+				}
+			}()
 		}
 		handler, err := consumer.NewHandler(service, exec, cfg.leaseDuration, cfg.taskTimeout, logger)
 		if err != nil {
