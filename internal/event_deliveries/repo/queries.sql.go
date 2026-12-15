@@ -501,7 +501,7 @@ const lockDelivery = `-- name: LockDelivery :one
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
            o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
-           ep.rate_limit, ep.rate_limit_burst
+           ep.rate_limit, ep.rate_limit_burst, ep.circuit_breaker_enabled
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
     JOIN events AS ev ON ev.id = d.event_id
@@ -510,7 +510,7 @@ WITH locked AS MATERIALIZED (
     WHERE d.id = $1 AND o.id = $2
     FOR UPDATE OF d FOR SHARE OF o
 )
-SELECT status, generation, outbox_status, outbox_generation, endpoint_name, rate_limit, rate_limit_burst,
+SELECT status, generation, outbox_status, outbox_generation, endpoint_name, rate_limit, rate_limit_burst, circuit_breaker_enabled,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked
 `
@@ -521,14 +521,15 @@ type LockDeliveryParams struct {
 }
 
 type LockDeliveryRow struct {
-	Status           string
-	Generation       int32
-	OutboxStatus     string
-	OutboxGeneration int32
-	EndpointName     string
-	RateLimit        int32
-	RateLimitBurst   int32
-	LeaseActive      bool
+	Status                string
+	Generation            int32
+	OutboxStatus          string
+	OutboxGeneration      int32
+	EndpointName          string
+	RateLimit             int32
+	RateLimitBurst        int32
+	CircuitBreakerEnabled bool
+	LeaseActive           bool
 }
 
 // 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
@@ -543,6 +544,7 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 		&i.EndpointName,
 		&i.RateLimit,
 		&i.RateLimitBurst,
+		&i.CircuitBreakerEnabled,
 		&i.LeaseActive,
 	)
 	return i, err

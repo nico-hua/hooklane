@@ -14,7 +14,7 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("JWT_SIGNING_KEY", base64.StdEncoding.EncodeToString(key))
 	rand.Read(key)
 	t.Setenv("ENDPOINT_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(key))
-	for _, key := range []string{"HTTP_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER"} {
+	for _, key := range []string{"HTTP_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("POSTGRES_PASSWORD", "test-only")
@@ -22,11 +22,13 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.httpAddr != "127.0.0.1:8080" || cfg.db.Host != "127.0.0.1" || cfg.db.Port != 5432 ||
+	if cfg.redis.Addr != "localhost:6379" || cfg.redis.DB != 0 || cfg.httpAddr != "127.0.0.1:8080" || cfg.db.Host != "127.0.0.1" || cfg.db.Port != 5432 ||
 		cfg.db.Database != "hooklane" || cfg.db.User != "hooklane" || cfg.db.Password != "test-only" {
 		t.Fatal("默认配置或密码读取异常")
 	}
 	t.Setenv("HTTP_ADDR", ":8081")
+	t.Setenv("REDIS_ADDR", "redis:6379")
+	t.Setenv("REDIS_DB", "4")
 	t.Setenv("POSTGRES_HOST", "postgres")
 	t.Setenv("POSTGRES_PORT", "65535")
 	t.Setenv("POSTGRES_DB", "test_db")
@@ -35,7 +37,7 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.httpAddr != ":8081" || cfg.db.Host != "postgres" || cfg.db.Port != 65535 ||
+	if cfg.redis.Addr != "redis:6379" || cfg.redis.DB != 4 || cfg.httpAddr != ":8081" || cfg.db.Host != "postgres" || cfg.db.Port != 65535 ||
 		cfg.db.Database != "test_db" || cfg.db.User != "test_user" {
 		t.Fatal("显式环境配置未生效")
 	}

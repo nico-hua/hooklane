@@ -23,11 +23,13 @@ func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.L
 	group.POST("", h.save)
 	group.GET("", h.list)
 	group.GET("/:endpointID", h.get)
+	group.GET("/:endpointID/circuit-breaker", h.breakerStatus)
 	group.PATCH("/:endpointID", h.save)
 	group.POST("/:endpointID/secret", h.initializeSecret)
 }
 
 var endpointErrors = []httpapi.ErrorMapping{
+	{Err: errBreakerUnavailable, Status: http.StatusServiceUnavailable, Code: "circuit_breaker_unavailable"},
 	{Err: endpointsecrets.ErrExists, Status: http.StatusConflict, Code: "endpoint_secret_exists"},
 	{Err: errInput, Status: http.StatusBadRequest, Code: "invalid_input"},
 	{Err: errNotFound, Status: http.StatusNotFound, Code: "not_found"},
@@ -137,6 +139,21 @@ func (h handler) list(c *gin.Context) {
 		return
 	}
 	httpapi.WritePage(c, items, total)
+}
+
+// breakerStatus 按当前成员可见范围返回实时熔断状态，禁止浏览器缓存冷却时间。
+func (h handler) breakerStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	sc, ok := h.requestScope(c)
+	if !ok {
+		return
+	}
+	item, err := h.service.status(c.Request.Context(), sc)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
 }
 
 // get 读取路径内指定的端点，归属不匹配与不存在的资源统一返回 404。

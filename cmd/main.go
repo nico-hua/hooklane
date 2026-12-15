@@ -18,6 +18,7 @@ import (
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
@@ -57,13 +58,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	rdb := cfg.redis.NewClient()
+	// 仅查询已启用端点的熔断状态时访问 Redis，HTTP 排空后释放连接。
+	defer func() {
+		if err := rdb.Close(); err != nil {
+			logger.Warn("关闭熔断查询连接失败")
+		}
+	}()
 	router := api.NewRouter(api.Dependencies{
 		Pool: pool, Logger: logger, Auth: accounts,
 		Organisations: organisations.NewService(pool),
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
-		Endpoints:     endpoints.NewService(pool, cfg.secrets),
+		Endpoints:     endpoints.NewService(pool, cfg.secrets, circuitbreaker.NewReader(rdb)),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
 		Events:        events.NewService(pool),

@@ -13,15 +13,41 @@ import (
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
 )
 
+// DeferReason 区分端点策略拒绝与无法确认是否应当放行的基础设施异常。
+type DeferReason string
+
+const (
+	// RateLimited 表示端点令牌不足。
+	RateLimited DeferReason = "rate_limited"
+	// LimiterUnavailable 表示暂时无法取得限流结果。
+	LimiterUnavailable DeferReason = "limiter_unavailable"
+	// CircuitOpen 表示冷却尚未结束。
+	CircuitOpen DeferReason = "circuit_open"
+	// ProbeBusy 表示已有消费者在探测同一端点。
+	ProbeBusy DeferReason = "probe_busy"
+	// BreakerUnavailable 表示暂时无法确认熔断状态。
+	BreakerUnavailable DeferReason = "breaker_unavailable"
+)
+
 // DeferDelivery 只推进调度代次，保留业务重试预算。失效租约幂等结束，其他写入错误留给故障恢复处理。
-func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Duration, unavailable bool) error {
+func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Duration, reason DeferReason) error {
 	// 至少延迟 100 毫秒并错开同时到期的任务，Redis 故障时降低反复换代的频率。
-	reason := "rate_limited"
-	if unavailable {
-		reason = "limiter_unavailable"
+	jitter := 50 * time.Millisecond
+	switch reason {
+	case LimiterUnavailable, BreakerUnavailable:
 		wait = 5 * time.Second
+	case CircuitOpen:
+		jitter = time.Second
+	case ProbeBusy:
+		// 探测可能提前完成，不必等满整个租期，也避免每百毫秒就创建一代。
+		wait = min(max(wait, time.Second), 3*time.Second)
+		jitter = 500 * time.Millisecond
+	case RateLimited:
+		// 令牌桶已给出补足单枚令牌所需时间。
+	default:
+		return errors.New("未知的延期原因")
 	}
-	delay := max(wait, 100*time.Millisecond) + rand.N(50*time.Millisecond)
+	delay := max(wait, 100*time.Millisecond) + rand.N(jitter)
 	// 先锁投递再锁同代 Outbox。整个事务内不访问 Redis，也不创建尝试记录。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		locked, err := lockExecution(ctx, tx, lease)
@@ -34,7 +60,7 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 			return err
 		}
 		if n != 1 {
-			return errors.New("未关闭限流前的调度")
+			return errors.New("未关闭延期前的调度")
 		}
 		generation, err := repo.New(tx).DeferDelivery(ctx, repo.DeferDeliveryParams{
 			DeliveryID: locked.deliveryID, Generation: lease.Generation, LockToken: lease.LockToken,
@@ -57,7 +83,7 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 			return err
 		}
 		if n != 1 {
-			return errors.New("未能创建限流后的调度")
+			return errors.New("未能创建延期后的调度")
 		}
 		return nil
 	})

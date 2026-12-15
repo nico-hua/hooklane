@@ -10,42 +10,46 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/endpoints/repo"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 )
 
 var (
-	errNotFound  = errors.New("请求的资源不存在")
-	errInput     = errors.New("端点字段、资源标识或分页参数无效")
-	errForbidden = errors.New("只有组织创建者可以管理端点")
-	errNameTaken = errors.New("项目内已存在同名端点")
+	errBreakerUnavailable = errors.New("熔断状态暂不可用")
+	errNotFound           = errors.New("请求的资源不存在")
+	errInput              = errors.New("端点字段、资源标识或分页参数无效")
+	errForbidden          = errors.New("只有组织创建者可以管理端点")
+	errNameTaken          = errors.New("项目内已存在同名端点")
 )
 
 // Service 使用调用方持有的共享连接池执行端点查询与写入。
 type Service struct {
 	pool    *pgxpool.Pool
 	secrets *endpointsecrets.Service
+	breaker circuitbreaker.Reader
 }
 
 // NewService 创建端点服务，连接池的关闭由调用方负责。
-func NewService(pool *pgxpool.Pool, secrets *endpointsecrets.Service) *Service {
-	return &Service{pool: pool, secrets: secrets}
+func NewService(pool *pgxpool.Pool, secrets *endpointsecrets.Service, breaker circuitbreaker.Reader) *Service {
+	return &Service{pool: pool, secrets: secrets, breaker: breaker}
 }
 
 // Endpoint 是组织成员可查看的端点配置。
 type Endpoint struct {
-	SigningEnabled bool      `json:"signing_enabled"`
-	RateLimit      int32     `json:"rate_limit"`
-	RateLimitBurst int32     `json:"rate_limit_burst"`
-	ID             string    `json:"id"`
-	ProjectID      string    `json:"project_id"`
-	Name           string    `json:"name"`
-	TargetURL      string    `json:"target_url"`
-	Description    string    `json:"description"`
-	Status         string    `json:"status"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	CircuitBreakerEnabled bool      `json:"circuit_breaker_enabled"`
+	SigningEnabled        bool      `json:"signing_enabled"`
+	RateLimit             int32     `json:"rate_limit"`
+	RateLimitBurst        int32     `json:"rate_limit_burst"`
+	ID                    string    `json:"id"`
+	ProjectID             string    `json:"project_id"`
+	Name                  string    `json:"name"`
+	TargetURL             string    `json:"target_url"`
+	Description           string    `json:"description"`
+	Status                string    `json:"status"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // publicEndpoint 将数据库行转换为接口返回的公开字段。
@@ -54,7 +58,7 @@ func publicEndpoint(row repo.Endpoint, enabled bool) Endpoint {
 		ID: row.ID.String(), ProjectID: row.ProjectID.String(), Name: row.Name,
 		TargetURL: row.TargetUrl, Description: row.Description, Status: row.Status,
 		RateLimit: row.RateLimit, RateLimitBurst: row.RateLimitBurst,
-		SigningEnabled: enabled, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
+		CircuitBreakerEnabled: row.CircuitBreakerEnabled, SigningEnabled: enabled, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
@@ -114,7 +118,7 @@ func (s *Service) create(ctx context.Context, sc scope, changes fields) (created
 	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
 		row, err := repo.New(tx).CreateEndpoint(ctx, repo.CreateEndpointParams{
 			ProjectID: sc.projectID, Name: *changes.name, TargetUrl: *changes.targetURL, Description: optionalText(changes.description).String,
-			RateLimit: changes.rateLimit.Int32, RateLimitBurst: changes.burst.Int32,
+			RateLimit: changes.rateLimit.Int32, RateLimitBurst: changes.burst.Int32, CircuitBreakerEnabled: changes.breaker.Bool,
 		})
 		if err != nil {
 			return err
@@ -153,7 +157,7 @@ func (s *Service) update(ctx context.Context, sc scope, changes fields) (Endpoin
 		row, err := q.UpdateEndpoint(ctx, repo.UpdateEndpointParams{
 			ProjectID: sc.projectID, ID: sc.endpointID, Name: optionalText(changes.name), TargetUrl: optionalText(changes.targetURL),
 			Description: optionalText(changes.description), Status: optionalText(changes.status),
-			RateLimit: changes.rateLimit, RateLimitBurst: changes.burst,
+			RateLimit: changes.rateLimit, RateLimitBurst: changes.burst, CircuitBreakerEnabled: changes.breaker,
 		})
 		if err != nil {
 			return err
@@ -214,4 +218,26 @@ func (s *Service) get(ctx context.Context, sc scope) (Endpoint, error) {
 		return Endpoint{}, err
 	}
 	return publicEndpoint(row.Endpoint, row.SigningEnabled), nil
+}
+
+// breakerStatus 使用 PostgreSQL 开关和 Redis 实时统计组装只读响应。
+type breakerStatus struct {
+	Enabled bool `json:"enabled"`
+	circuitbreaker.Snapshot
+}
+
+// status 先按组织、项目和成员授权，再用数据库返回的标准端点 ID 查询，禁用时不访问 Redis。
+func (s *Service) status(ctx context.Context, sc scope) (breakerStatus, error) {
+	ep, err := s.get(ctx, sc)
+	if err != nil {
+		return breakerStatus{}, err
+	}
+	if !ep.CircuitBreakerEnabled {
+		return breakerStatus{Snapshot: circuitbreaker.Snapshot{State: "closed"}}, nil
+	}
+	snapshot, err := s.breaker.Status(ctx, ep.ID)
+	if err != nil {
+		return breakerStatus{}, errBreakerUnavailable
+	}
+	return breakerStatus{Enabled: true, Snapshot: snapshot}, nil
 }

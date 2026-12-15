@@ -24,18 +24,19 @@ func (q *Queries) CountEndpoints(ctx context.Context, projectID pgtype.UUID) (in
 }
 
 const createEndpoint = `-- name: CreateEndpoint :one
-INSERT INTO endpoints (project_id, name, target_url, description, rate_limit, rate_limit_burst)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst
+INSERT INTO endpoints (project_id, name, target_url, description, rate_limit, rate_limit_burst, circuit_breaker_enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst, circuit_breaker_enabled
 `
 
 type CreateEndpointParams struct {
-	ProjectID      pgtype.UUID
-	Name           string
-	TargetUrl      string
-	Description    string
-	RateLimit      int32
-	RateLimitBurst int32
+	ProjectID             pgtype.UUID
+	Name                  string
+	TargetUrl             string
+	Description           string
+	RateLimit             int32
+	RateLimitBurst        int32
+	CircuitBreakerEnabled bool
 }
 
 func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) (Endpoint, error) {
@@ -46,6 +47,7 @@ func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) 
 		arg.Description,
 		arg.RateLimit,
 		arg.RateLimitBurst,
+		arg.CircuitBreakerEnabled,
 	)
 	var i Endpoint
 	err := row.Scan(
@@ -59,12 +61,13 @@ func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) 
 		&i.UpdatedAt,
 		&i.RateLimit,
 		&i.RateLimitBurst,
+		&i.CircuitBreakerEnabled,
 	)
 	return i, err
 }
 
 const getVisibleEndpoint = `-- name: GetVisibleEndpoint :one
-SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, (k.id IS NOT NULL)::boolean AS signing_enabled
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, e.circuit_breaker_enabled, (k.id IS NOT NULL)::boolean AS signing_enabled
 FROM endpoints AS e
 LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 JOIN projects AS p ON p.id = e.project_id
@@ -104,6 +107,7 @@ func (q *Queries) GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpoint
 		&i.Endpoint.UpdatedAt,
 		&i.Endpoint.RateLimit,
 		&i.Endpoint.RateLimitBurst,
+		&i.Endpoint.CircuitBreakerEnabled,
 		&i.SigningEnabled,
 	)
 	return i, err
@@ -121,7 +125,7 @@ func (q *Queries) HasEndpointSecret(ctx context.Context, endpointID pgtype.UUID)
 }
 
 const listEndpoints = `-- name: ListEndpoints :many
-SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, (k.id IS NOT NULL)::boolean AS signing_enabled
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, e.rate_limit, e.rate_limit_burst, e.circuit_breaker_enabled, (k.id IS NOT NULL)::boolean AS signing_enabled
 FROM endpoints AS e
 LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 WHERE e.project_id = $1
@@ -160,6 +164,7 @@ func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([
 			&i.Endpoint.UpdatedAt,
 			&i.Endpoint.RateLimit,
 			&i.Endpoint.RateLimitBurst,
+			&i.Endpoint.CircuitBreakerEnabled,
 			&i.SigningEnabled,
 		); err != nil {
 			return nil, err
@@ -211,20 +216,22 @@ SET name = COALESCE($1::text, name),
     status = COALESCE($4::text, status),
     rate_limit = COALESCE($5::integer, rate_limit),
     rate_limit_burst = COALESCE($6::integer, rate_limit_burst),
+    circuit_breaker_enabled = COALESCE($7::boolean, circuit_breaker_enabled),
     updated_at = clock_timestamp()
-WHERE project_id = $7 AND id = $8
-RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst
+WHERE project_id = $8 AND id = $9
+RETURNING id, project_id, name, target_url, description, status, created_at, updated_at, rate_limit, rate_limit_burst, circuit_breaker_enabled
 `
 
 type UpdateEndpointParams struct {
-	Name           pgtype.Text
-	TargetUrl      pgtype.Text
-	Description    pgtype.Text
-	Status         pgtype.Text
-	RateLimit      pgtype.Int4
-	RateLimitBurst pgtype.Int4
-	ProjectID      pgtype.UUID
-	ID             pgtype.UUID
+	Name                  pgtype.Text
+	TargetUrl             pgtype.Text
+	Description           pgtype.Text
+	Status                pgtype.Text
+	RateLimit             pgtype.Int4
+	RateLimitBurst        pgtype.Int4
+	CircuitBreakerEnabled pgtype.Bool
+	ProjectID             pgtype.UUID
+	ID                    pgtype.UUID
 }
 
 func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) (Endpoint, error) {
@@ -235,6 +242,7 @@ func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) 
 		arg.Status,
 		arg.RateLimit,
 		arg.RateLimitBurst,
+		arg.CircuitBreakerEnabled,
 		arg.ProjectID,
 		arg.ID,
 	)
@@ -250,6 +258,7 @@ func (q *Queries) UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) 
 		&i.UpdatedAt,
 		&i.RateLimit,
 		&i.RateLimitBurst,
+		&i.CircuitBreakerEnabled,
 	)
 	return i, err
 }

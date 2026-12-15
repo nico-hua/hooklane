@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const project = 'hooklane-web-test-' + randomUUID().slice(0, 8)
 const key = randomBytes(32)
 const env = {
-  ...process.env, API_PORT: '0', POSTGRES_PORT: '0', REDIS_PORT: '0',
+  ...process.env, API_PORT: '0', POSTGRES_PORT: '0', REDIS_PORT: '0', REDIS_PASSWORD: '', REDIS_DB: '0',
   POSTGRES_USER: 'verify', POSTGRES_DB: 'verify', POSTGRES_PASSWORD: randomBytes(24).toString('hex'),
   JWT_SIGNING_KEY: key.toString('base64'),
   ENDPOINT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
@@ -44,7 +44,7 @@ test.beforeAll(async () => {
   await new Promise<void>((resolve, reject) => listener.close(err => err ? reject(err) : resolve()))
   if (!slot || typeof slot === 'string') throw new Error('未取得临时 API 端口')
   env.API_PORT = String(slot.port)
-  compose('up', '-d', '--build', '--wait', '--wait-timeout', '120', 'server', 'postgres')
+  compose('up', '-d', '--build', '--wait', '--wait-timeout', '120', 'server', 'postgres', 'redis')
   apiOrigin = 'http://' + compose('port', 'server', '8080')
   vite = await createServer({
     logLevel: 'silent',
@@ -605,6 +605,9 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     const enableRate = form.getByRole('switch', { name: '启用限流' })
     const rate = form.getByRole('spinbutton', { name: /每秒请求数/ })
     const burst = form.getByRole('spinbutton', { name: '突发容量' })
+    const enableBreaker = form.getByRole('switch', { name: '启用熔断' })
+    await expect(enableBreaker).not.toBeChecked()
+    await enableBreaker.click()
     await expect(enableRate).not.toBeChecked()
     await expect(rate).toHaveCount(0)
     await enableRate.click()
@@ -626,7 +629,7 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await submit.click()
     const created = await added
     expect(created.status()).toBe(201)
-    expect(created.request().postDataJSON()).toEqual({ name: '订单回调', target_url: target, description: '初始说明', rate_limit: 20, rate_limit_burst: 40 })
+    expect(created.request().postDataJSON()).toEqual({ name: '订单回调', target_url: target, description: '初始说明', rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true })
     expect(created.headers()['cache-control']).toContain('no-store')
     const issued = owner.getByRole('dialog', { name: '端点创建成功' })
     await expect(issued.getByText('请妥善保存此密钥，关闭窗口后将无法再次查看。')).toBeVisible()
@@ -652,7 +655,7 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     expect(persisted).toHaveLength(1)
     expect(persisted[0]).toMatchObject({ name: '订单回调', target_url: target, description: '初始说明', status: 'active' })
     expect(persisted[0].signing_enabled).toBe(true)
-    expect(persisted[0]).toMatchObject({ rate_limit: 20, rate_limit_burst: 40 })
+    expect(persisted[0]).toMatchObject({ rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true })
     expect('secret' in persisted[0] || 'secret_ciphertext' in persisted[0]).toBe(false)
     const item = collection + '/' + persisted[0].id
     const existing = await request.post(apiOrigin + collection, { headers: a, data: { name: '保留名称', target_url: target } })
@@ -682,6 +685,38 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     expect((await loadDetail).status()).toBe(200)
     await expect(detail.getByRole('tab', { name: '基本信息', selected: true })).toBeVisible()
     await expect(detail.getByText('初始说明')).toBeVisible()
+    const protection = detail.getByRole('region', { name: '熔断保护' })
+    const refreshBreaker = protection.getByRole('button', { name: '刷新熔断状态' })
+    await expect(protection.getByText('正常', { exact: true })).toBeVisible()
+    await expect(protection.getByText('0.00%')).toBeVisible()
+    // 仅在本次验收的独立 Redis 中准备统计数据，检验 API 和抽屉对时间窗口的展示。
+    const redis = (...args: string[]) => compose('exec', '-T', 'redis', 'redis-cli', '--raw', ...args)
+    const prefix = 'hooklane:breaker:{' + persisted[0].id + '}:'
+    const [seconds] = redis('TIME').split(/\s+/)
+    redis('HSET', prefix + 'state', 'state', 'open', 'version', 'test', 'open_until', String(Number(seconds) * 1000 + 120000))
+    redis('HSET', prefix + 'window', 'width', '60', 's' + seconds, '10', 'f' + seconds, '20')
+    await refreshBreaker.click()
+    await expect(protection.getByText('熔断中')).toBeVisible()
+    await expect(protection.getByText('30 次')).toBeVisible()
+    await expect(protection.getByText('66.67%')).toBeVisible()
+    await expect(protection.getByText(/冷却结束时间/)).toBeVisible()
+    await protection.screenshot({ path: info.outputPath('breaker-status.png'), animations: 'disabled' })
+    redis('HSET', prefix + 'state', 'open_until', '1')
+    await refreshBreaker.click()
+    await expect(protection.getByText('半开探测')).toBeVisible()
+    redis('DEL', prefix + 'state', prefix + 'window')
+    compose('stop', 'redis')
+    try {
+      const unavailable = owner.waitForResponse(r => new URL(r.url()).pathname === item + '/circuit-breaker')
+      await refreshBreaker.click()
+      expect((await unavailable).status()).toBe(503)
+      await expect(protection.getByText('熔断状态暂不可用')).toBeVisible()
+      expect((await request.get(apiOrigin + item, { headers: b })).status()).toBe(200)
+    } finally {
+      compose('start', '--wait', 'redis')
+    }
+    await refreshBreaker.click()
+    await expect(protection.getByText('正常', { exact: true })).toBeVisible()
     for (const label of ['HMAC-SHA256', 'X-Hooklane-Signature', 'X-Hooklane-Timestamp']) {
       await expect(detail.getByText(label, { exact: true })).toBeVisible()
     }
@@ -709,6 +744,15 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await verifyPatch(save, { description: '' })
     await expect(detail.getByText('—', { exact: true })).toBeVisible()
     await expect(detail.getByText('20 QPS')).toBeVisible()
+    await detail.getByRole('button', { name: '编辑端点' }).click()
+    await expect(enableBreaker).toBeChecked()
+    await enableBreaker.click()
+    await verifyPatch(save, { circuit_breaker_enabled: false })
+    await expect(protection.getByText('未启用熔断')).toBeVisible()
+    await detail.getByRole('button', { name: '编辑端点' }).click()
+    await enableBreaker.click()
+    await verifyPatch(save, { circuit_breaker_enabled: true })
+    await expect(protection.getByText('正常', { exact: true })).toBeVisible()
     await detail.getByRole('button', { name: '编辑端点' }).click()
     await expect(enableRate).toBeChecked()
     await rate.fill('9')
@@ -758,6 +802,9 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     const memberDetail = member.getByRole('dialog', { name: '端点详情' })
     await expect(memberDetail.getByText(target + '?v=2', { exact: true })).toBeVisible()
     await expect(memberDetail.getByText('已启用限流')).toBeVisible()
+    await expect(memberDetail.getByText('已启用熔断')).toBeVisible()
+    await expect(memberDetail.getByText('正常', { exact: true })).toBeVisible()
+    expect((await request.patch(apiOrigin + item, { headers: b, data: { circuit_breaker_enabled: false } })).status()).toBe(403)
     await expect(memberDetail.getByText('5 QPS')).toBeVisible()
     await expect(memberDetail.getByText('10 次', { exact: true })).toBeVisible()
     expect((await request.patch(apiOrigin + item, { headers: b, data: { rate_limit: 2 } })).status()).toBe(403)

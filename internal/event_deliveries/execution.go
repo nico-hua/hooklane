@@ -42,7 +42,7 @@ type executionLock struct {
 	retryCount           int32
 }
 
-// lockExecution 开始、结束和限流延期均先锁投递并核验实时租约，再锁同代调度。
+// lockExecution 开始、结束和保护性延期均先锁投递并核验实时租约，再锁同代调度。
 func lockExecution(ctx context.Context, tx pgx.Tx, lease Lease) (executionLock, error) {
 	var locked executionLock
 	if err := locked.deliveryID.Scan(lease.Delivery.ID); err != nil {
@@ -110,8 +110,8 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 	return item, item.AttemptID.Valid, nil
 }
 
-// FinishExecution 把尝试、投递和调度一起提交。旧执行者即使收到成功响应也不能覆盖新代次。
-func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pgtype.UUID, result deliveryattempts.Result) error {
+// FinishExecution 把尝试、投递和调度一起提交。仅返回 true 时才允许上报熔断样本，过期执行者返回 false。
+func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pgtype.UUID, result deliveryattempts.Result) (bool, error) {
 	var saved repo.FinishDeliveryRow
 	// 若更新尝试期间租约过期，必须先回滚本事务，再向消费者报告幂等结束。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -148,15 +148,15 @@ func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pg
 		return nil
 	})
 	if errors.Is(err, errLeaseLost) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("提交投递结果: %w", err)
+		return false, fmt.Errorf("提交投递结果: %w", err)
 	}
 	if saved.NextRetryAt.Valid {
 		s.logger.InfoContext(ctx, "已安排投递重试", "delivery_id", lease.Delivery.ID,
 			"generation", lease.Generation, "retry_count", saved.RetryCount, "next_retry_at", saved.NextRetryAt.Time,
 			"reason", result.ErrorMessage, "http_status", result.HTTPStatusCode)
 	}
-	return nil
+	return true, nil
 }

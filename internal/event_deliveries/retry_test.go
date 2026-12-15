@@ -36,8 +36,13 @@ func TestRetryDecision(t *testing.T) {
 		{"failed", 0, "invalid_event", "dead_letter"},
 		{"failed", 0, "invalid_response", "dead_letter"},
 		{"unknown", 0, "other", "dead_letter"},
+		{"unknown", 0, "canceled", "dead_letter"},
 	} {
-		got, delay := policy.next(deliveryattempts.Result{Status: tc.status, HTTPStatusCode: tc.code, ErrorMessage: tc.reason}, 0)
+		result := deliveryattempts.Result{Status: tc.status, HTTPStatusCode: tc.code, ErrorMessage: tc.reason}
+		if IsTargetFailure(result) != (tc.want == "retry_scheduled") {
+			t.Errorf("目标故障分类错误 %+v", tc)
+		}
+		got, delay := policy.next(result, 0)
 		if got != tc.want || (tc.want == "retry_scheduled" && (delay < 5*time.Second || delay > 10*time.Second)) ||
 			(tc.want != "retry_scheduled" && delay != 0) {
 			t.Errorf("尝试 %+v 的后续状态或延迟错误，得到 %s、%s", tc, got, delay)

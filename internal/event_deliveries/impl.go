@@ -89,6 +89,7 @@ func NewServiceWithRetry(pool *pgxpool.Pool, policy RetryPolicy, logger *slog.Lo
 type Lease struct {
 	Delivery                  Delivery
 	RateLimit, RateLimitBurst int32
+	CircuitBreakerEnabled     bool
 	Generation                int32
 	LockToken                 pgtype.UUID
 	LockedUntil               time.Time
@@ -151,7 +152,8 @@ func (s *Service) Claim(ctx context.Context, outboxID, deliveryID pgtype.UUID, g
 		granted = Lease{
 			Delivery: publicDelivery(row, state.EndpointName), Generation: row.Generation,
 			RateLimit: state.RateLimit, RateLimitBurst: state.RateLimitBurst,
-			LockToken: row.LockToken, LockedUntil: row.LockedUntil.Time,
+			CircuitBreakerEnabled: state.CircuitBreakerEnabled,
+			LockToken:             row.LockToken, LockedUntil: row.LockedUntil.Time,
 		}
 		return nil
 	})

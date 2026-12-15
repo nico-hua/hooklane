@@ -7,6 +7,7 @@ export interface Endpoint {
   signing_enabled: boolean
   rate_limit: number
   rate_limit_burst: number
+  circuit_breaker_enabled: boolean
   status: 'active' | 'disabled'
   created_at: string
   updated_at: string
@@ -25,7 +26,17 @@ export function readSecret(value: IssuedSecret, id: string) {
   return value.secret
 }
 
-export type EndpointChanges = Partial<Pick<Endpoint, 'name' | 'target_url' | 'description' | 'status' | 'rate_limit' | 'rate_limit_burst'>>
+export type EndpointChanges = Partial<Pick<Endpoint, 'name' | 'target_url' | 'description' | 'status' | 'rate_limit' | 'rate_limit_burst' | 'circuit_breaker_enabled'>>
+
+export interface CircuitBreakerStatus {
+  enabled: boolean
+  state: 'closed' | 'open' | 'half_open'
+  total_requests: number
+  success_count: number
+  failure_count: number
+  failure_rate: number
+  open_until: string | null
+}
 
 export const maxRateValue = 10000
 

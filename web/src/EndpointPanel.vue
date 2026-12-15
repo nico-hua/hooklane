@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef } from 'vue'
+import BreakerStatus from './BreakerStatus.vue'
 import CopyValue from './CopyValue.vue'
 import DetailDrawer from './DetailDrawer.vue'
 import EndpointForm from './EndpointForm.vue'
@@ -42,7 +43,7 @@ function isEndpoint(value: Endpoint | null): value is Endpoint {
   return !!value && value.project_id === props.projectId && typeof value.id === 'string' && typeof value.name === 'string' &&
     typeof value.target_url === 'string' && typeof value.description === 'string' && typeof value.updated_at === 'string' &&
     ((value.rate_limit === 0 && value.rate_limit_burst === 0) || (validRateValue(value.rate_limit) && validRateValue(value.rate_limit_burst))) &&
-    typeof value.signing_enabled === 'boolean' && typeof value.created_at === 'string' && (value.status === 'active' || value.status === 'disabled')
+    typeof value.circuit_breaker_enabled === 'boolean' && typeof value.signing_enabled === 'boolean' && typeof value.created_at === 'string' && (value.status === 'active' || value.status === 'disabled')
 }
 
 function problem(cause: unknown) {
@@ -244,6 +245,8 @@ onBeforeUnmount(() => {
       </div>
       <p v-else-if="!detail" class="panel-state" role="status">正在加载端点详情…</p>
       <template v-else>
+        <BreakerStatus v-if="tab === 'info'" :key="detail.id" :enabled="detail.circuit_breaker_enabled"
+          :path="collection + '/' + detail.id + '/circuit-breaker'" :request="request" @changed="openDetail(selected)" />
         <dl v-if="tab === 'info'" class="endpoint-metadata">
           <dt>端点名称</dt><dd>{{ detail.name }}</dd>
           <dt>端点 ID</dt><dd><CopyValue label="端点 ID" :value="detail.id" /></dd>

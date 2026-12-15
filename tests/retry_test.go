@@ -153,7 +153,7 @@ func (c consumerFixture) failForRetry(ctx context.Context, t *testing.T, key str
 	if err != nil || !started {
 		t.Fatalf("创建首次尝试失败 %v", err)
 	}
-	if err := service.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
+	if _, err := service.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
 		Status: "failed", HTTPStatusCode: 503, ErrorMessage: "http_status",
 	}); err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestRetryResultRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := deliveryattempts.Result{Status: "unknown", ErrorMessage: "connection_lost"}
-	if err := service.FinishExecution(ctx, lease, item.AttemptID, failure); err == nil {
+	if _, err := service.FinishExecution(ctx, lease, item.AttemptID, failure); err == nil {
 		t.Fatal("关闭旧调度失败必须向消费者报告内部错误")
 	}
 	c.assertOpenAttempt(ctx, t, lease, "leased")
@@ -258,7 +258,7 @@ func TestRetryScheduling(t *testing.T) {
 		t.Fatalf("同一到期任务被调度 %d 次", total.Load())
 	}
 	service := eventdeliveries.NewService(c.pool)
-	if err := service.FinishExecution(ctx, old, attempt, deliveryattempts.Result{Status: "succeeded", HTTPStatusCode: 200}); err != nil {
+	if saved, err := service.FinishExecution(ctx, old, attempt, deliveryattempts.Result{Status: "succeeded", HTTPStatusCode: 200}); err != nil || saved {
 		t.Fatal(err)
 	}
 	err = c.pool.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(d.status='pending' AND d.next_retry_at IS NULL
@@ -317,7 +317,7 @@ func TestRetryBudgetAndRecovery(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("恢复或调度混用了三种计数 %v", err)
 		}
-		err = service.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{Status: "failed", HTTPStatusCode: 503, ErrorMessage: "http_status"})
+		_, err = service.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{Status: "failed", HTTPStatusCode: 503, ErrorMessage: "http_status"})
 		if err != nil {
 			t.Fatal(err)
 		}

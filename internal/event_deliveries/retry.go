@@ -42,8 +42,8 @@ func (p RetryPolicy) Validate() error {
 	return nil
 }
 
-// retryable 以已收到的 HTTP 状态码为准，未收到响应时仅重试明确列出的网络错误。
-func retryable(result deliveryattempts.Result) bool {
+// IsTargetFailure 识别参与重试与熔断的目标故障，不受剩余重试次数和重试开关影响。
+func IsTargetFailure(result deliveryattempts.Result) bool {
 	if code := result.HTTPStatusCode; code != 0 {
 		return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
 	}
@@ -70,7 +70,7 @@ func (p RetryPolicy) next(result deliveryattempts.Result, count int32) (string, 
 	if result.Status == "succeeded" {
 		return "succeeded", 0
 	}
-	if !p.Enabled || int(count) >= p.MaxRetries || !retryable(result) {
+	if !p.Enabled || int(count) >= p.MaxRetries || !IsTargetFailure(result) {
 		return "dead_letter", 0
 	}
 	return "retry_scheduled", p.delay(count+1, rand.Int64N)

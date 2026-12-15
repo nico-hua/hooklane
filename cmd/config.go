@@ -8,10 +8,12 @@ import (
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
+	"github.com/nico-hua/hooklane/internal/queue"
 )
 
 type config struct {
 	httpAddr   string
+	redis      queue.Config
 	db         postgres.Config
 	signingKey []byte
 	secrets    *endpointsecrets.Service
@@ -20,6 +22,10 @@ type config struct {
 // loadConfig 读取数据库配置、JWT 签名密钥和监听地址，并验证独立的端点加密主密钥。
 func loadConfig() (config, error) {
 	db, err := envconfig.Postgres()
+	if err != nil {
+		return config{}, err
+	}
+	redis, err := envconfig.Redis()
 	if err != nil {
 		return config{}, err
 	}
@@ -37,6 +43,7 @@ func loadConfig() (config, error) {
 	}
 	return config{
 		secrets:    secrets,
+		redis:      redis,
 		signingKey: key,
 		httpAddr:   envconfig.Or("HTTP_ADDR", "127.0.0.1:8080"),
 		db:         db,

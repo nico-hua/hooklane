@@ -21,10 +21,12 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/ratelimit"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 )
@@ -62,12 +64,19 @@ func (c consumerFixture) startWebhookConsumer(t *testing.T, d *dispatcher.Dispat
 // startConsumerWithPolicy 为本轮消费装配指定的业务重试策略，队列重试策略保持不变。
 func (c consumerFixture) startConsumerWithPolicy(t *testing.T, d *dispatcher.Dispatcher, policy eventdeliveries.RetryPolicy) {
 	t.Helper()
+	c.startProtectedConsumer(t, d, policy, circuitbreaker.Config{Window: time.Minute, MinRequests: 20, FailureThreshold: 50, OpenDuration: 30 * time.Second, ProbeLease: 20 * time.Second})
+}
+
+// startProtectedConsumer 为每个消费者共享限流和熔断连接池，测试端点仅允许拨号到隔离服务。
+func (c consumerFixture) startProtectedConsumer(t *testing.T, d *dispatcher.Dispatcher, policy eventdeliveries.RetryPolicy, cfg circuitbreaker.Config) {
+	t.Helper()
+	rdb := testBucketClient(t, c.cfg.Addr)
 	t.Cleanup(d.CloseIdleConnections)
 	service, err := eventdeliveries.NewServiceWithRetry(c.pool, policy, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets, c.testLimiter(t)), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
+	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg)), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

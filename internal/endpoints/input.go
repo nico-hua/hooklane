@@ -22,6 +22,7 @@ type fields struct {
 	description      *string
 	status           *string
 	rateLimit, burst pgtype.Int4
+	breaker          pgtype.Bool
 }
 
 // parseFields 校验写入契约，创建时要求名称和地址，由数据库设置初始状态。
@@ -31,6 +32,13 @@ func parseFields(input map[string]json.RawMessage, create bool) (fields, error) 
 		return fields{}, errInput
 	}
 	for key, raw := range input {
+		if key == "circuit_breaker_enabled" {
+			if string(raw) != "true" && string(raw) != "false" {
+				return fields{}, errInput
+			}
+			result.breaker = pgtype.Bool{Bool: string(raw) == "true", Valid: true}
+			continue
+		}
 		if key == "rate_limit" || key == "rate_limit_burst" {
 			n, err := strconv.ParseInt(string(raw), 10, 32)
 			if err != nil || n < 0 || n > 10000 {

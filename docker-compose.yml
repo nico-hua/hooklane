@@ -23,6 +23,9 @@ services:
     environment:
       <<: *postgres-client
       HTTP_ADDR: "0.0.0.0:8080"
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
       ENDPOINT_ENCRYPTION_KEY: ${ENDPOINT_ENCRYPTION_KEY:-}
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-}
     ports:
@@ -54,6 +57,10 @@ services:
       ENDPOINT_ENCRYPTION_KEY: ${ENDPOINT_ENCRYPTION_KEY:-}
       DELIVERY_CONSUMER_ENABLED: ${DELIVERY_CONSUMER_ENABLED:-false}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      CIRCUIT_BREAKER_WINDOW: ${CIRCUIT_BREAKER_WINDOW:-60s}
+      CIRCUIT_BREAKER_MIN_REQUESTS: ${CIRCUIT_BREAKER_MIN_REQUESTS:-20}
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-50}
+      CIRCUIT_BREAKER_OPEN_DURATION: ${CIRCUIT_BREAKER_OPEN_DURATION:-30s}
       DELIVERY_LEASE_DURATION: ${DELIVERY_LEASE_DURATION:-30s}
       DELIVERY_TASK_TIMEOUT: ${DELIVERY_TASK_TIMEOUT:-15s}
       DELIVERY_HTTP_TIMEOUT: ${DELIVERY_HTTP_TIMEOUT:-10s}
@@ -93,6 +100,7 @@ services:
       - ./sql/schema/endpoint_secrets.sql:/docker-entrypoint-initdb.d/120-endpoint_secrets.sql:ro
       - ./sql/schema/delivery_retries.sql:/docker-entrypoint-initdb.d/130-delivery_retries.sql:ro
       - ./sql/schema/endpoint_rate_limits.sql:/docker-entrypoint-initdb.d/140-endpoint_rate_limits.sql:ro
+      - ./sql/schema/endpoint_circuit_breaker.sql:/docker-entrypoint-initdb.d/150-endpoint_circuit_breaker.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

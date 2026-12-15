@@ -10,6 +10,7 @@ const field = ref<HTMLInputElement>()
 const name = ref(props.initial?.name ?? '')
 const target = ref(props.initial?.target_url ?? '')
 const description = ref(props.initial?.description ?? '')
+const protectedEndpoint = ref(props.initial?.circuit_breaker_enabled ?? false)
 const limited = ref(!!props.initial?.rate_limit)
 const rate = ref(props.initial?.rate_limit || 20)
 const burst = ref(props.initial?.rate_limit_burst || 40)
@@ -27,6 +28,7 @@ const changes = computed<EndpointChanges>(() => {
   const capacity = limited.value ? burst.value : 0
   if (qps !== props.initial?.rate_limit) data.rate_limit = qps
   if (capacity !== props.initial?.rate_limit_burst) data.rate_limit_burst = capacity
+  if (protectedEndpoint.value !== props.initial?.circuit_breaker_enabled) data.circuit_breaker_enabled = protectedEndpoint.value
   return data
 })
 const valid = computed(() => nameLength.value > 0 && nameLength.value <= 100 && validURL.value &&
@@ -47,7 +49,7 @@ function submit() {
     <input :id="id + '-url'" v-model="target" type="url" required :disabled="busy" placeholder="https://example.com/webhook" autocomplete="off">
     <small v-if="target && !validURL" class="message error">请填写有效的 HTTP 或 HTTPS 地址，最多 2048 个字符，请移除用户信息和片段标识。</small>
     <label :for="id + '-description'">描述</label>
-    <textarea :id="id + '-description'" v-model="description" rows="3" :disabled="busy"></textarea>
+    <textarea :id="id + '-description'" v-model="description" rows="2" :disabled="busy"></textarea>
     <small v-if="descriptionLength > 500" class="message error">描述最多 500 个字符。</small>
     <section class="rate-options" aria-label="限流配置">
       <div class="rate-heading">
@@ -71,6 +73,14 @@ function submit() {
         <p v-else role="alert" class="rate-error">每秒请求数和突发容量均须为 1～{{ maxRateValue }} 的整数。</p>
       </template>
     </section>
+    <section class="rate-options" aria-label="熔断保护">
+      <div class="rate-heading">
+        <strong>熔断保护</strong>
+        <StatusSwitch :status="protectedEndpoint ? 'active' : 'disabled'" label="启用熔断" writable :busy="busy"
+          @toggle="protectedEndpoint = !protectedEndpoint" />
+      </div>
+      <p>目标服务持续异常时自动暂停投递，冷却结束后用下一条投递探测是否恢复。</p>
+    </section>
     <p v-if="!initial" class="detail">创建后会显示一次签名密钥，请及时保存到接收服务。</p>
     <div class="endpoint-actions">
       <button type="button" class="secondary" :disabled="busy" @click="emit('cancel')">取消</button>
@@ -81,11 +91,12 @@ function submit() {
 
 <style scoped>
 .rate-options { margin: 16px 0 10px; padding: 6px 14px; background: #f5f8ff; border: 1px solid #dce6f8; border-radius: 10px; }
+.rate-options + .rate-options { margin-top: 10px; }
 .rate-heading { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
 .rate-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px; }
 .rate-inputs span { font-size: .76rem; font-weight: 500; color: var(--muted); }
 .rate-inputs input { width: 100%; min-width: 0; padding: 8px 10px; background: white; }
 .rate-inputs input[aria-invalid=true] { border-color: var(--danger); }
-.rate-options p { font-size: .81rem; color: var(--muted); line-height: 1.6; margin: 10px 0 6px; }
+.rate-options p { font-size: .81rem; color: var(--muted); line-height: 1.6; margin: 5px 0 6px; }
 .rate-options .rate-error { color: var(--danger); }
 </style>

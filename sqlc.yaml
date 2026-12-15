@@ -16,6 +16,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -40,6 +41,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -64,6 +66,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -88,6 +91,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -112,6 +116,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -136,6 +141,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
@@ -160,6 +166,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/subscriptions/queries.sql
     gen:
       go:
@@ -184,6 +191,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/events/queries.sql
     gen:
       go:
@@ -208,6 +216,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/event_deliveries/queries.sql
     gen:
       go:
@@ -232,6 +241,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/api_keys/queries.sql
     gen:
       go:
@@ -256,6 +266,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/outbox/queries.sql
     gen:
       go:
@@ -280,6 +291,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/delivery_attempts/queries.sql
     gen:
       go:
@@ -304,6 +316,7 @@ sql:
       - sql/schema/endpoint_secrets.sql
       - sql/schema/delivery_retries.sql
       - sql/schema/endpoint_rate_limits.sql
+      - sql/schema/endpoint_circuit_breaker.sql
     queries: internal/endpoint_secrets/queries.sql
     gen:
       go:

@@ -33,7 +33,7 @@ func TestRateLimitDeferral(t *testing.T) {
 	probe := &attemptSender{}
 	// 只有限流连接不可用，临时 Asynq 仍运行在独立 Redis 容器中。
 	unavailable := ratelimit.New(testBucketClient(t, "127.0.0.1:1"))
-	exec := executor.New(service, probe, c.secrets, unavailable)
+	exec := executor.New(service, probe, c.secrets, unavailable, nil)
 	if _, err := c.pool.Exec(ctx, "ALTER TABLE outbox_events ADD CONSTRAINT deny_deferred CHECK (generation=1)"); err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +52,13 @@ func TestRateLimitDeferral(t *testing.T) {
 	}
 	forged := lease
 	forged.LockToken = row.LockToken
-	if err := service.DeferDelivery(ctx, forged, time.Second, false); err != nil {
+	if err := service.DeferDelivery(ctx, forged, time.Second, eventdeliveries.RateLimited); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec.Execute(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.DeferDelivery(ctx, lease, time.Second, false); err != nil {
+	if err := service.DeferDelivery(ctx, lease, time.Second, eventdeliveries.RateLimited); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := c.relay.RunOnce(ctx); err != nil || n != 0 {
@@ -78,7 +78,7 @@ func TestRateLimitDeferral(t *testing.T) {
 	second, _ := c.enqueueLeased(ctx, t, "expire")
 	expired := c.claimAttemptLease(ctx, t, second.ID, second.DeliveryID, 1)
 	c.expireAttemptLease(ctx, t, expired)
-	if err := service.DeferDelivery(ctx, expired, time.Second, false); err != nil {
+	if err := service.DeferDelivery(ctx, expired, time.Second, eventdeliveries.RateLimited); err != nil {
 		t.Fatal(err)
 	}
 	recovered := c.recoverAttemptLease(ctx, t, expired)
@@ -114,7 +114,7 @@ func TestRateLimitRetryReplay(t *testing.T) {
 	service := eventdeliveries.NewService(c.pool)
 	limiter := c.testLimiter(t)
 	probe := &attemptSender{}
-	exec := executor.New(service, probe, c.secrets, limiter)
+	exec := executor.New(service, probe, c.secrets, limiter, nil)
 	// 仅提前到期时间，仍由业务调度器生成重试任务。
 	if _, err := c.pool.Exec(ctx, "UPDATE event_deliveries SET next_retry_at=clock_timestamp()"); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestRateLimitRetryReplay(t *testing.T) {
 	if err != nil || !started {
 		t.Fatalf("延期后未能开始尝试 %v", err)
 	}
-	if err := service.FinishExecution(ctx, third, item.AttemptID, deliveryattempts.Result{Status: "failed", HTTPStatusCode: 400, ErrorMessage: "http_status"}); err != nil {
+	if saved, err := service.FinishExecution(ctx, third, item.AttemptID, deliveryattempts.Result{Status: "failed", HTTPStatusCode: 400, ErrorMessage: "http_status"}); err != nil || !saved {
 		t.Fatal(err)
 	}
 	expectOrgStatus(t, c.call(ctx, "POST", c.base+"/deliveries/"+first.Delivery.ID+"/replay", c.owner.token, `{"generation":3}`), 202, "")

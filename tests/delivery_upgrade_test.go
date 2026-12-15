@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestEndpointRateUpgrade 验证历史端点初始不限流，脚本可重复执行且数据库拒绝不成对和越界的配置。
+// TestEndpointRateUpgrade 验证历史端点默认关闭限流和熔断，重复升级保留配置，数据库拒绝不成对和越界的速率。
 func TestEndpointRateUpgrade(t *testing.T) {
 	f := newOrgFixture(t)
 	ctx := t.Context()
@@ -36,6 +36,18 @@ func TestEndpointRateUpgrade(t *testing.T) {
 	var intact bool
 	if err := conn.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(rate_limit=(id-1)*20 AND rate_limit_burst=(id-1)*40) FROM endpoints`).Scan(&intact); err != nil || !intact {
 		t.Fatalf("升级未保留数据 %v", err)
+	}
+	upgrade, err := os.ReadFile(filepath.Join("..", "sql", "schema", "endpoint_circuit_breaker.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{string(upgrade), "UPDATE endpoints SET circuit_breaker_enabled=true WHERE id=2", string(upgrade)} {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(circuit_breaker_enabled IS NOT DISTINCT FROM (id=2) AND rate_limit=(id-1)*20) FROM endpoints`).Scan(&intact); err != nil || !intact {
+		t.Fatalf("熔断升级未保留旧开关和限流配置 %v", err)
 	}
 	for _, cfg := range [][2]int{{-1, -2}, {1, 0}, {0, 1}, {10001, 1}, {1, 10001}} {
 		_, err := conn.Exec(ctx, "UPDATE endpoints SET rate_limit=$1,rate_limit_burst=$2", cfg[0], cfg[1])

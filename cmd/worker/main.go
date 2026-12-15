@@ -10,9 +10,9 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/nico-hua/hooklane/database/postgres"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
@@ -21,7 +21,6 @@ import (
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
 	"github.com/nico-hua/hooklane/internal/worker/retry"
-	"github.com/redis/go-redis/v9"
 )
 
 // main 监听退出信号，只有显式开启消费时才装配真实 HTTP 执行器。
@@ -41,16 +40,12 @@ func main() {
 
 type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, func() error)
 
-// newHTTPExecutor 为消费协程创建共享的 HTTP 和限流连接池，限流命令超时后不自动重试，避免重复扣减令牌。
+// newHTTPExecutor 为消费协程创建 HTTP 连接池，限流与熔断共用同一个 Redis 连接池。
 func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func() error) {
 	client := dispatcher.New(cfg.httpTimeout, cfg.responseMaxBytes)
-	rdb := redis.NewClient(&redis.Options{
-		Addr: cfg.redis.Addr, Password: cfg.redis.Password, DB: cfg.redis.DB,
-		MaxRetries: -1, ContextTimeoutEnabled: true, PoolTimeout: time.Second,
-		DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
-	})
+	rdb := cfg.redis.NewClient()
 	// 在消费者完全排空后释放连接，启动中途失败也走同一路径。
-	return executor.New(service, client, cfg.secrets, ratelimit.New(rdb)), func() error {
+	return executor.New(service, client, cfg.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg.breaker)), func() error {
 		client.CloseIdleConnections()
 		return rdb.Close()
 	}

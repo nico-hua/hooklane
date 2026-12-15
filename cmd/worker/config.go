@@ -2,14 +2,12 @@ package main
 
 import (
 	"errors"
-	"net"
-	"net/netip"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nico-hua/hooklane/database/postgres"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
@@ -25,6 +23,7 @@ type config struct {
 	secrets          *endpointsecrets.Service
 	db               postgres.Config
 	redis            queue.Config
+	breaker          circuitbreaker.Config
 	relay            producer.Config
 	recovery         recovery.Config
 	retryPolicy      eventdeliveries.RetryPolicy
@@ -45,13 +44,9 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	addr := envconfig.Or("REDIS_ADDR", "localhost:6379")
-	if !validRedisAddr(addr) {
-		return config{}, errors.New("REDIS_ADDR 必须包含主机名或 IP 地址及有效端口")
-	}
-	index, err := strconv.ParseUint(envconfig.Or("REDIS_DB", "0"), 10, 31)
+	redisCfg, err := envconfig.Redis()
 	if err != nil {
-		return config{}, errors.New("REDIS_DB 必须是非负整数")
+		return config{}, err
 	}
 	var relay producer.Config
 	relay.PollInterval, err = time.ParseDuration(envconfig.Or("OUTBOX_POLL_INTERVAL", "1s"))
@@ -120,6 +115,10 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	breaker, err := loadBreakerConfig(timeout)
+	if err != nil {
+		return config{}, err
+	}
 	var secrets *endpointsecrets.Service
 	if consumerEnabled {
 		secrets, err = endpointsecrets.NewService(os.Getenv("ENDPOINT_ENCRYPTION_KEY"))
@@ -130,7 +129,8 @@ func loadConfig() (config, error) {
 	return config{
 		secrets:          secrets,
 		db:               db,
-		redis:            queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
+		redis:            redisCfg,
+		breaker:          breaker,
 		relay:            relay,
 		recovery:         recoveryCfg,
 		retryPolicy:      policy,
@@ -144,6 +144,29 @@ func loadConfig() (config, error) {
 		httpTimeout:      httpTimeout,
 		responseMaxBytes: responseMaxBytes,
 	}, nil
+}
+
+// loadBreakerConfig 探测租期覆盖完整任务超时，并为网络和回写预留五秒。
+func loadBreakerConfig(timeout time.Duration) (circuitbreaker.Config, error) {
+	cfg := circuitbreaker.Config{ProbeLease: timeout + 5*time.Second}
+	var err error
+	cfg.Window, err = time.ParseDuration(envconfig.Or("CIRCUIT_BREAKER_WINDOW", "60s"))
+	if err != nil {
+		return cfg, errors.New("CIRCUIT_BREAKER_WINDOW 必须是有效时长")
+	}
+	cfg.MinRequests, err = strconv.Atoi(envconfig.Or("CIRCUIT_BREAKER_MIN_REQUESTS", "20"))
+	if err != nil {
+		return cfg, errors.New("CIRCUIT_BREAKER_MIN_REQUESTS 必须为整数")
+	}
+	cfg.FailureThreshold, err = strconv.Atoi(envconfig.Or("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "50"))
+	if err != nil {
+		return cfg, errors.New("CIRCUIT_BREAKER_FAILURE_THRESHOLD 必须为整数")
+	}
+	cfg.OpenDuration, err = time.ParseDuration(envconfig.Or("CIRCUIT_BREAKER_OPEN_DURATION", "30s"))
+	if err != nil {
+		return cfg, errors.New("CIRCUIT_BREAKER_OPEN_DURATION 必须是有效时长")
+	}
+	return cfg, cfg.Validate()
 }
 
 // loadRetryConfig 分别校验新失败的排期策略和已有排期的扫描配置，不回显环境变量原值。
@@ -197,36 +220,4 @@ func loadRecoveryConfig() (recovery.Config, error) {
 	}
 	cfg := recovery.Config{Interval: interval, BatchSize: batchSize, PendingTimeout: pendingTimeout}
 	return cfg, cfg.Validate()
-}
-
-// validRedisAddr 只校验地址格式，不解析 DNS，以便 Redis 暂时不可用时 Worker 仍可启动。
-func validRedisAddr(addr string) bool {
-	host, rawPort, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
-		return false
-	}
-	port, err := strconv.ParseUint(rawPort, 10, 16)
-	if err != nil || port == 0 {
-		return false
-	}
-	if strings.HasPrefix(addr, "[") {
-		ip, err := netip.ParseAddr(host)
-		return err == nil && ip.Is6()
-	}
-	host = strings.TrimSuffix(host, ".")
-	if strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == "" {
-		ip, err := netip.ParseAddr(host)
-		return err == nil && ip.Is4()
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, ch := range label {
-			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_') {
-				return false
-			}
-		}
-	}
-	return len(host) <= 253
 }

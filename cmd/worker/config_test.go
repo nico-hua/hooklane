@@ -25,6 +25,7 @@ func workerEnv(t *testing.T) {
 		"DELIVERY_RETRY_MAX_DELAY", "DELIVERY_RETRY_INTERVAL", "DELIVERY_RETRY_BATCH_SIZE",
 		"DELIVERY_RECOVERY_ENABLED", "DELIVERY_RECOVERY_INTERVAL",
 		"DELIVERY_RECOVERY_BATCH_SIZE", "DELIVERY_PENDING_TIMEOUT",
+		"CIRCUIT_BREAKER_WINDOW", "CIRCUIT_BREAKER_MIN_REQUESTS", "CIRCUIT_BREAKER_FAILURE_THRESHOLD", "CIRCUIT_BREAKER_OPEN_DURATION",
 	} {
 		t.Setenv(name, "")
 	}
@@ -67,6 +68,10 @@ func TestLoadConfig(t *testing.T) {
 		cfg.redis.Addr != "localhost:6379" || cfg.redis.DB != 0 || cfg.redis.Password != "" {
 		t.Fatal("数据库或队列默认配置错误")
 	}
+	if cfg.breaker.Window != time.Minute || cfg.breaker.MinRequests != 20 || cfg.breaker.FailureThreshold != 50 ||
+		cfg.breaker.OpenDuration != 30*time.Second || cfg.breaker.ProbeLease <= cfg.taskTimeout {
+		t.Fatal("熔断默认策略错误")
+	}
 	if cfg.relay != (producer.Config{
 		PollInterval: time.Second, BatchSize: 50, LeaseDuration: 30 * time.Second,
 		PublishConcurrency: 5, PublishTimeout: 3 * time.Second,
@@ -97,6 +102,10 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
 	enableConsumer(t)
 	t.Setenv("WORKER_CONCURRENCY", "7")
+	t.Setenv("CIRCUIT_BREAKER_WINDOW", "90s")
+	t.Setenv("CIRCUIT_BREAKER_MIN_REQUESTS", "25")
+	t.Setenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "60")
+	t.Setenv("CIRCUIT_BREAKER_OPEN_DURATION", "8s")
 	t.Setenv("DELIVERY_LEASE_DURATION", "16s")
 	t.Setenv("DELIVERY_TASK_TIMEOUT", "11s")
 	t.Setenv("DELIVERY_HTTP_TIMEOUT", "9s")
@@ -114,6 +123,9 @@ func TestLoadConfig(t *testing.T) {
 		PublishConcurrency: 2, PublishTimeout: time.Second,
 	}) {
 		t.Fatal("Relay 配置未生效")
+	}
+	if cfg.breaker.Window != 90*time.Second || cfg.breaker.MinRequests != 25 || cfg.breaker.FailureThreshold != 60 || cfg.breaker.OpenDuration != 8*time.Second || cfg.breaker.ProbeLease <= cfg.taskTimeout {
+		t.Fatal("熔断自定义配置错误")
 	}
 	if cfg.relayEnabled || !cfg.consumerEnabled || cfg.concurrency != 7 ||
 		cfg.leaseDuration != 16*time.Second || cfg.taskTimeout != 11*time.Second ||
@@ -173,6 +185,9 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"POSTGRES_PASSWORD", ""}, {"POSTGRES_PORT", "0"},
 		{"REDIS_ADDR", "secret@redis:6379"}, {"REDIS_ADDR", "redis"}, {"REDIS_ADDR", ":6379"},
 		{"REDIS_ADDR", "redis:0"}, {"REDIS_ADDR", "redis:65536"}, {"REDIS_ADDR", "257.0.0.1:6379"},
+		{"CIRCUIT_BREAKER_WINDOW", "500ms"}, {"CIRCUIT_BREAKER_WINDOW", "secret"}, {"CIRCUIT_BREAKER_MIN_REQUESTS", "0"},
+		{"CIRCUIT_BREAKER_MIN_REQUESTS", "secret"}, {"CIRCUIT_BREAKER_FAILURE_THRESHOLD", "101"}, {"CIRCUIT_BREAKER_FAILURE_THRESHOLD", "secret"},
+		{"CIRCUIT_BREAKER_OPEN_DURATION", "0s"}, {"CIRCUIT_BREAKER_OPEN_DURATION", "secret"},
 		{"REDIS_DB", "-1"}, {"REDIS_DB", "secret"},
 		{"OUTBOX_POLL_INTERVAL", "secret"}, {"OUTBOX_BATCH_SIZE", "secret"},
 		{"OUTBOX_LEASE_DURATION", "secret"}, {"OUTBOX_LEASE_DURATION", "3s"},
@@ -205,14 +220,5 @@ func TestLoadConfigInvalid(t *testing.T) {
 				t.Fatal("配置校验未生效或错误信息泄露原值")
 			}
 		})
-	}
-}
-
-// TestValidRedisAddr 验证宿主机、容器网络、IPv4 和 IPv6 地址均可离线校验。
-func TestValidRedisAddr(t *testing.T) {
-	for _, addr := range []string{"localhost:6379", "redis:6379", "127.0.0.1:6379", "[::1]:6379"} {
-		if !validRedisAddr(addr) {
-			t.Errorf("合法 Redis 地址 %s 被拒绝", addr)
-		}
 	}
 }

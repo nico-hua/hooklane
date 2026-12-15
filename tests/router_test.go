@@ -13,6 +13,7 @@ import (
 	"github.com/nico-hua/hooklane/api"
 	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
@@ -40,6 +41,12 @@ func testSecrets(t *testing.T) *endpointsecrets.Service {
 // newTestRouter 用测试数据库和签名密钥装配生产路由，确保测试经过实际的鉴权分组。
 func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *endpointsecrets.Service) http.Handler {
 	t.Helper()
+	return routerWithBreaker(t, pool, key, secrets, circuitbreaker.Reader{})
+}
+
+// routerWithBreaker 只在熔断集成测试中注入对应隔离 Redis 的只读客户端。
+func routerWithBreaker(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *endpointsecrets.Service, reader circuitbreaker.Reader) http.Handler {
+	t.Helper()
 	accounts, err := auth.NewService(users.NewService(pool), key)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +57,7 @@ func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *endpoi
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
-		Endpoints:     endpoints.NewService(pool, secrets),
+		Endpoints:     endpoints.NewService(pool, secrets, reader),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
 		Events:        events.NewService(pool),

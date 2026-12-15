@@ -10,8 +10,8 @@ WHERE m.organisation_id = sqlc.arg(organisation_id) AND m.user_id = sqlc.arg(use
 FOR SHARE OF m, p;
 
 -- name: CreateEndpoint :one
-INSERT INTO endpoints (project_id, name, target_url, description, rate_limit, rate_limit_burst)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO endpoints (project_id, name, target_url, description, rate_limit, rate_limit_burst, circuit_breaker_enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: UpdateEndpoint :one
@@ -22,6 +22,7 @@ SET name = COALESCE(sqlc.narg(name)::text, name),
     status = COALESCE(sqlc.narg(status)::text, status),
     rate_limit = COALESCE(sqlc.narg(rate_limit)::integer, rate_limit),
     rate_limit_burst = COALESCE(sqlc.narg(rate_limit_burst)::integer, rate_limit_burst),
+    circuit_breaker_enabled = COALESCE(sqlc.narg(circuit_breaker_enabled)::boolean, circuit_breaker_enabled),
     updated_at = clock_timestamp()
 WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(id)
 RETURNING *;
