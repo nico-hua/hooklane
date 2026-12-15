@@ -7,6 +7,7 @@ import (
 
 	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 )
 
@@ -20,13 +21,14 @@ type Sender interface {
 
 // Executor 只执行已经领取的投递，不自行领取、重试或发布任务。
 type Executor struct {
+	secrets    *endpointsecrets.Service
 	deliveries *eventdeliveries.Service
 	sender     Sender
 }
 
-// New 借用 Worker 管理的投递服务和共享 HTTP 客户端。
-func New(deliveries *eventdeliveries.Service, sender Sender) *Executor {
-	return &Executor{deliveries: deliveries, sender: sender}
+// New 借用 Worker 管理的投递服务、共享 HTTP 客户端和密钥服务。
+func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointsecrets.Service) *Executor {
+	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets}
 }
 
 // Execute 先提交尝试再发送。只要终态已持久化，即使对端返回失败也正常确认队列任务。
@@ -47,8 +49,20 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 	if err := work.Err(); err != nil {
 		return err
 	}
+	var secret []byte
+	if item.Secret != nil {
+		secret, err = e.secrets.Decrypt(item.Secret)
+		if err != nil {
+			// 绑定的密钥无法认证属于确定性失败，不发送无签名请求，也不交给故障恢复循环。
+			return e.deliveries.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
+				Status: "failed", ErrorMessage: "signing_secret_unavailable",
+			})
+		}
+		defer clear(secret)
+	}
 	response := e.sender.Send(work, dispatcher.Request{
-		DeliveryID: lease.Delivery.ID, TargetURL: item.TargetURL,
+		SigningSecret: secret,
+		DeliveryID:    lease.Delivery.ID, TargetURL: item.TargetURL,
 		EventID: item.EventID, EventType: item.EventType, CreatedAt: item.CreatedAt, Data: item.Data,
 	})
 	// 父任务中断交给恢复流程。仅 HTTP 子请求超时仍有预算提交本次确定或未知的结果。

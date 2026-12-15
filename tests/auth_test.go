@@ -104,7 +104,7 @@ func TestAuthFlow(t *testing.T) {
 	defer pool.Close()
 	key := make([]byte, 32)
 	rand.Read(key)
-	router := newTestRouter(t, pool, key)
+	router := newTestRouter(t, pool, key, testSecrets(t))
 
 	const password = " 密码原样 AbC "
 	for _, bad := range []string{"", "密码太短", strings.Repeat("密", 25)} {

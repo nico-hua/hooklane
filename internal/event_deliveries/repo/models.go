@@ -9,16 +9,17 @@ import (
 )
 
 type EventDelivery struct {
-	ID             pgtype.UUID
-	EventID        pgtype.UUID
-	EndpointID     pgtype.UUID
-	SubscriptionID pgtype.UUID
-	TargetUrl      string
-	Status         string
-	CreatedAt      pgtype.Timestamptz
-	UpdatedAt      pgtype.Timestamptz
-	Generation     int32
-	LockToken      pgtype.UUID
-	LockedUntil    pgtype.Timestamptz
-	NextRetryAt    pgtype.Timestamptz
+	ID              pgtype.UUID
+	EventID         pgtype.UUID
+	EndpointID      pgtype.UUID
+	SubscriptionID  pgtype.UUID
+	TargetUrl       string
+	Status          string
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+	Generation      int32
+	LockToken       pgtype.UUID
+	LockedUntil     pgtype.Timestamptz
+	NextRetryAt     pgtype.Timestamptz
+	SigningSecretID pgtype.UUID
 }

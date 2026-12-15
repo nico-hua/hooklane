@@ -40,6 +40,7 @@ function submit() {
     <label :for="id + '-description'">描述</label>
     <textarea :id="id + '-description'" v-model="description" rows="3" :disabled="busy"></textarea>
     <small v-if="descriptionLength > 500" class="message error">描述最多 500 个字符。</small>
+    <p v-if="!initial" class="detail">创建后会显示一次签名密钥，请及时保存到接收服务。</p>
     <div class="endpoint-actions">
       <button type="button" class="secondary" :disabled="busy" @click="emit('cancel')">取消</button>
       <button class="action" :disabled="busy || !valid">{{ initial ? '保存修改' : '保存端点' }}</button>

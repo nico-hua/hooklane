@@ -20,14 +20,15 @@ const endpointURL = "https://hooks.example.com/events"
 const newEndpoint = `{"name":"订单","target_url":"https://hooks.example.com/events"}`
 
 type endpointView struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Name        string    `json:"name"`
-	TargetURL   string    `json:"target_url"`
-	Description string    `json:"description"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	SigningEnabled bool      `json:"signing_enabled"`
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"project_id"`
+	Name           string    `json:"name"`
+	TargetURL      string    `json:"target_url"`
+	Description    string    `json:"description"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // endpointPath 拼接组织和项目共同限定的端点集合地址。
@@ -55,8 +56,8 @@ func (f orgFixture) endpointLifecycle(t *testing.T) {
 	created := f.competingPosts(ctx, [2]string{path, path}, owner.token, newEndpoint)
 	result := created[oneWinner(t, created, 201, "endpoint_name_taken")]
 	fields := orgJSON[map[string]json.RawMessage](t, result, 201)
-	if len(fields) != 8 || string(fields["description"]) != `""` {
-		t.Fatalf("创建响应应含八个公开字段，默认描述为空字符串：%s", result.Body)
+	if len(fields) != 10 || string(fields["signing_enabled"]) != "true" || fields["secret"] == nil || string(fields["description"]) != `""` {
+		t.Fatal("创建响应应含九个公开字段和一次性密钥，默认描述为空字符串")
 	}
 	e := orgJSON[endpointView](t, result, 201)
 	if e.ID == "" || e.ProjectID != project || e.Name != "订单" || e.TargetURL != endpointURL ||
@@ -152,6 +153,9 @@ func (f orgFixture) endpointScope(t *testing.T) {
 			t.Fatalf("当前项目返回的端点不正确：列表 %+v，详情 %+v", rows, got)
 		}
 	}
+	expectOrgStatus(t, f.call(ctx, "POST", detail+"/secret", "", ""), 401, "invalid_token")
+	expectOrgStatus(t, f.call(ctx, "POST", detail+"/secret", ownerB.token, ""), 403, "forbidden")
+	expectOrgStatus(t, f.call(ctx, "POST", detail+"/secret", outsider.token, ""), 404, "not_found")
 	const patch = `{"description":"越权改动"}`
 	const create = `{"name":"另一个端点","target_url":"https://hooks.example.com/new"}`
 	expectOrgStatus(t, f.call(ctx, "POST", pathA, ownerB.token, create), 403, "forbidden")
@@ -168,6 +172,7 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	for _, wrong := range []string{wrongOrg + "/" + b.ID, pathA + "/" + b.ID, pathA + "/" + other.ID} {
 		expectOrgStatus(t, f.call(ctx, "GET", wrong, ownerA.token, ""), 404, "not_found")
 		expectOrgStatus(t, f.call(ctx, "PATCH", wrong, ownerA.token, patch), 404, "not_found")
+		expectOrgStatus(t, f.call(ctx, "POST", wrong+"/secret", ownerA.token, ""), 404, "not_found")
 	}
 	for _, check := range []struct {
 		path string

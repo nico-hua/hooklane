@@ -4,11 +4,13 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
@@ -48,8 +50,16 @@ func TestDeliveryClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.expectNoDeliveryClaim(ctx, t, row.ID, row.DeliveryID, 1, eventdeliveries.Invalid)
-	if _, err := f.pool.Exec(ctx, "UPDATE event_deliveries SET endpoint_id=$2 WHERE id=$1", row.DeliveryID, ep); err != nil {
-		t.Fatal(err)
+	// 复合外键先拦截只更换端点的写入，再同时更换密钥引用，确保仍能独立验证项目边界。
+	_, err = f.pool.Exec(ctx, "UPDATE event_deliveries SET endpoint_id=$2 WHERE id=$1", row.DeliveryID, ep)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "event_deliveries_endpoint_secret_fkey" {
+		t.Fatal("数据库未拒绝把已有密钥绑定到另一个端点")
+	}
+	tag, err := f.pool.Exec(ctx, `UPDATE event_deliveries d SET endpoint_id=k.endpoint_id,signing_secret_id=k.id
+        FROM endpoint_secrets k WHERE d.id=$1 AND k.endpoint_id=$2`, row.DeliveryID, ep)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("未能构造跨项目投递记录，错误 %v", err)
 	}
 	f.expectNoDeliveryClaim(ctx, t, row.ID, row.DeliveryID, 1, eventdeliveries.Invalid)
 }

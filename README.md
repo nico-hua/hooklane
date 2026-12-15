@@ -8,7 +8,7 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 端点、事件、投递和 API Key 列表按窗口高度自动分页。分页栏显示当前页和总页数，输入页码后按回车或点击“跳转”即可直达目标页。筛选事件时会按匹配结果重新计算总页数。在同一项目内切换标签或关闭详情抽屉，会保留页码和筛选条件。
 
-“端点管理”列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。
+“端点管理”列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。新建端点会生成独立的 Signing Secret，**仅在创建成功时展示一次**。请保存到接收端的密钥管理系统，按[Go 验签示例](docs/接口文档.md#webhook-接收方验签)校验 HMAC-SHA256。历史端点由创建者在详情中首次启用签名，已生成的投递保留原签名状态。
 
 在端点详情的“事件订阅”中，创建者可以按回车添加多个事件类型，或勾选“订阅全部事件”。端点和订阅均启用时才会匹配事件。
 
@@ -28,14 +28,14 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 启动 Docker Desktop，在仓库根目录打开 PowerShell。使用 Compose 运行时，宿主机无需安装 Go、Node.js 或 psql。
 
-**1. 准备配置。** 全新安装可运行以下命令，为数据库密码和 JWT 密钥分别生成随机值。重复执行会保留已有 `.env`。
+**1. 准备配置。** 全新安装可运行以下命令，为数据库密码、JWT 密钥和端点加密主密钥分别生成随机值。重复执行会保留已有 `.env`。
 
 ```powershell
 if (!(Test-Path .env)) {
     $config = Get-Content -Raw -Encoding UTF8 .env.example
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try {
-        foreach ($name in 'POSTGRES_PASSWORD', 'JWT_SIGNING_KEY') {
+        foreach ($name in 'POSTGRES_PASSWORD', 'JWT_SIGNING_KEY', 'ENDPOINT_ENCRYPTION_KEY') {
             $bytes = New-Object byte[] 32
             $rng.GetBytes($bytes)
             $config = $config.Replace("$name=", "$name=" + [Convert]::ToBase64String($bytes))
@@ -46,6 +46,8 @@ if (!(Test-Path .env)) {
 ```
 
 已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)应用新增的建表脚本。
+
+API 与开启消费的 Worker 必须使用相同的 `ENDPOINT_ENCRYPTION_KEY`，采用标准 Base64 编码的独立 32 字节随机值。请单独备份，丢失后无法解密现有端点密钥。仅运行 Relay 或 Recovery 时 Worker 无需该配置。
 
 **2. 启动并验证。**
 
@@ -85,6 +87,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/organisation_members/`、`internal/organisation_invites/` | 成员关系、站内邀请与通知 |
 | `internal/projects/` | 组织下的项目列表、详情、创建与改名 |
 | `internal/endpoints/` | 项目端点的创建、查看、编辑与启停 |
+| `internal/endpoint_secrets/` | 生成端点密钥、使用 AES-256-GCM 加密、按投递快照读取与解密 |
 | `internal/subscriptions/` | 端点订阅管理和项目内事件匹配 |
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
@@ -95,7 +98,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
 | `internal/worker/executor/` | 在准备尝试和提交结果两个事务之间发起一次投递 |
-| `internal/dispatcher/` | 公网地址校验、Webhook 请求、超时控制与响应脱敏 |
+| `internal/dispatcher/` | 公网地址校验、Webhook 签名与请求、超时控制与响应脱敏 |
 | `internal/delivery_attempts/` | 记录每次尝试的序号、状态、耗时、响应码及摘要 |
 | `internal/worker/recovery/` | 核验待投递任务的队列状态，恢复丢失的任务和过期的执行租约 |
 | `internal/queue/` | Worker 组件共用的 Redis 配置、任务协议和队列重试上限 |

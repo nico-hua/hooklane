@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +12,8 @@ func TestLoadConfig(t *testing.T) {
 	key := make([]byte, 32)
 	rand.Read(key)
 	t.Setenv("JWT_SIGNING_KEY", base64.StdEncoding.EncodeToString(key))
+	rand.Read(key)
+	t.Setenv("ENDPOINT_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(key))
 	for _, key := range []string{"HTTP_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER"} {
 		t.Setenv(key, "")
 	}
@@ -38,10 +41,25 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// TestEndpointMasterKey 校验 API 必须配置独立的 32 字节主密钥，错误不得回显凭据。
+func TestEndpointMasterKey(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-only")
+	t.Setenv("POSTGRES_PORT", "5432")
+	jwt := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	t.Setenv("JWT_SIGNING_KEY", jwt)
+	for _, value := range []string{"", "not-base64", jwt, base64.StdEncoding.EncodeToString(make([]byte, 33))} {
+		t.Setenv("ENDPOINT_ENCRYPTION_KEY", value)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "ENDPOINT_ENCRYPTION_KEY") || value != "" && strings.Contains(err.Error(), value) {
+			t.Fatal("无效主密钥应阻止 API 启动并返回脱敏错误")
+		}
+	}
+}
+
 // TestInvalidSigningKey 验证缺失、编码错误或不足 32 字节的密钥不能启动 API。
 func TestInvalidSigningKey(t *testing.T) {
 	t.Setenv("POSTGRES_PASSWORD", "test-only")
 	t.Setenv("POSTGRES_PORT", "5432")
+	t.Setenv("ENDPOINT_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	for _, key := range []string{"", "not-base64", base64.StdEncoding.EncodeToString(make([]byte, 31))} {
 		t.Setenv("JWT_SIGNING_KEY", key)
 		if _, err := loadConfig(); err == nil {

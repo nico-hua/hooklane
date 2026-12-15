@@ -206,7 +206,7 @@ func route(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input repo.InsertEven
 	targets := make([]eventdeliveries.Target, len(matches))
 	for i, match := range matches {
 		targets[i] = eventdeliveries.Target{
-			EndpointID: match.EndpointID, SubscriptionID: match.SubscriptionID, TargetURL: match.TargetUrl,
+			EndpointID: match.EndpointID, SubscriptionID: match.SubscriptionID, TargetURL: match.TargetUrl, SigningSecretID: match.SigningSecretID,
 		}
 	}
 	deliveryIDs, err := eventdeliveries.CreateBatch(ctx, tx, id, targets)

@@ -61,12 +61,13 @@ func (p *consumerProbe) next(ctx context.Context, t *testing.T) eventdeliveries.
 
 type consumerFixture struct {
 	orgFixture
-	cfg       queue.Config
-	client    *producer.Client
-	inspector *asynq.Inspector
-	relay     *producer.Relay
-	owner     orgAccount
-	base      string
+	cfg        queue.Config
+	client     *producer.Client
+	inspector  *asynq.Inspector
+	relay      *producer.Relay
+	owner      orgAccount
+	base       string
+	signingKey []byte
 }
 
 // newConsumerFixture 为消费和恢复测试创建隔离的数据库、队列和订阅，每次提交只生成一条投递。
@@ -91,8 +92,11 @@ func newConsumerFixture(t *testing.T) consumerFixture {
 	}
 	owner, org, project := f.endpointProject(t.Context(), t, "consumer@example.com")
 	base := projectBase(org, project)
-	f.subscribedEndpoint(t.Context(), t, base, owner.token, newEndpoint, allEvents)
-	return consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base}
+	response := f.call(t.Context(), "POST", base+"/endpoints", owner.token, newEndpoint)
+	id := createdID(t, response)
+	key := readSigningKey(t, response)
+	createdID(t, f.call(t.Context(), "POST", base+"/endpoints/"+id+"/subscription", owner.token, allEvents))
+	return consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base, key}
 }
 
 // TestConsumer 仅使用临时 PostgreSQL 和 Redis，依次验证真实的发布、消费、重试和排空流程。

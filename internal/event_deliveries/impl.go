@@ -19,11 +19,12 @@ var (
 	errNotFound = errors.New("请求的资源不存在")
 )
 
-// Target 保存匹配订阅时取得的端点、订阅和目标地址快照。
+// Target 保存匹配订阅时取得的端点、订阅、签名密钥引用和目标地址快照。
 type Target struct {
-	EndpointID     pgtype.UUID
-	SubscriptionID pgtype.UUID
-	TargetURL      string
+	SigningSecretID pgtype.UUID
+	EndpointID      pgtype.UUID
+	SubscriptionID  pgtype.UUID
+	TargetURL       string
 }
 
 // CreateBatch 在事件事务中分批写入投递，全部成功后返回数据库生成的 ID，失败由调用方回滚。
@@ -33,16 +34,18 @@ func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []
 	deliveryIDs := make([]pgtype.UUID, 0, len(targets))
 	for batch := range slices.Chunk(targets, batchSize) {
 		params := repo.CreateDeliveriesParams{
-			EventID:         eventID,
-			EndpointIds:     make([]pgtype.UUID, len(batch)),
-			SubscriptionIds: make([]pgtype.UUID, len(batch)),
-			TargetUrls:      make([]string, len(batch)),
+			EventID:          eventID,
+			EndpointIds:      make([]pgtype.UUID, len(batch)),
+			SubscriptionIds:  make([]pgtype.UUID, len(batch)),
+			TargetUrls:       make([]string, len(batch)),
+			SigningSecretIds: make([]pgtype.UUID, len(batch)),
 		}
-		// PostgreSQL 按下标并排展开三个数组，同一位置始终来自同一条匹配记录。
+		// PostgreSQL 按下标并排展开四个数组，同一位置始终来自同一条匹配记录。
 		for i, target := range batch {
 			params.EndpointIds[i] = target.EndpointID
 			params.SubscriptionIds[i] = target.SubscriptionID
 			params.TargetUrls[i] = target.TargetURL
+			params.SigningSecretIds[i] = target.SigningSecretID
 		}
 		ids, err := q.CreateDeliveries(ctx, params)
 		if err != nil {

@@ -10,12 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	attemptrepo "github.com/nico-hua/hooklane/internal/delivery_attempts/repo"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
 )
 
 // Execution 是尝试提交后交给执行器的不可变投递快照。
 type Execution struct {
+	Secret                        *endpointsecrets.Snapshot `json:"-"`
 	AttemptID                     pgtype.UUID
 	EventID, EventType, TargetURL string
 	Data                          []byte
@@ -63,6 +65,10 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 		if err != nil {
 			return err
 		}
+		snapshot, err := endpointsecrets.LoadSnapshot(ctx, tx, event.EndpointID, event.SigningSecretID)
+		if err != nil {
+			return err
+		}
 		attempts := attemptrepo.New(tx)
 		attemptID, err := attempts.StartAttempt(ctx, attemptrepo.StartAttemptParams{
 			DeliveryID: id, Generation: lease.Generation, LockToken: lease.LockToken,
@@ -81,6 +87,7 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 			return err
 		}
 		item = Execution{
+			Secret:    snapshot,
 			AttemptID: attemptID, EventID: event.EventID.String(), EventType: event.EventType,
 			TargetURL: event.TargetUrl, Data: event.Data, CreatedAt: event.CreatedAt.Time,
 		}

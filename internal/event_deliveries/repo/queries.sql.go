@@ -21,7 +21,7 @@ WHERE d.id = $2 AND d.status = 'pending' AND d.generation = $3
   AND (d.locked_until IS NULL OR d.locked_until <= clock_timestamp())
   AND o.id = $4 AND o.delivery_id = d.id AND o.generation = d.generation
   AND o.status IN ('leased', 'published')
-RETURNING d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at
+RETURNING d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id
 `
 
 type ClaimDeliveryParams struct {
@@ -53,6 +53,7 @@ func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (E
 		&i.LockToken,
 		&i.LockedUntil,
 		&i.NextRetryAt,
+		&i.SigningSecretID,
 	)
 	return i, err
 }
@@ -78,19 +79,21 @@ func (q *Queries) CountDeliveries(ctx context.Context, arg CountDeliveriesParams
 }
 
 const createDeliveries = `-- name: CreateDeliveries :many
-INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url)
+INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url, signing_secret_id)
 SELECT $1::uuid,
        unnest($2::uuid[]),
        unnest($3::uuid[]),
-       unnest($4::text[])
+       unnest($4::text[]),
+       unnest($5::uuid[])
 RETURNING id
 `
 
 type CreateDeliveriesParams struct {
-	EventID         pgtype.UUID
-	EndpointIds     []pgtype.UUID
-	SubscriptionIds []pgtype.UUID
-	TargetUrls      []string
+	EventID          pgtype.UUID
+	EndpointIds      []pgtype.UUID
+	SubscriptionIds  []pgtype.UUID
+	TargetUrls       []string
+	SigningSecretIds []pgtype.UUID
 }
 
 func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesParams) ([]pgtype.UUID, error) {
@@ -99,6 +102,7 @@ func (q *Queries) CreateDeliveries(ctx context.Context, arg CreateDeliveriesPara
 		arg.EndpointIds,
 		arg.SubscriptionIds,
 		arg.TargetUrls,
+		arg.SigningSecretIds,
 	)
 	if err != nil {
 		return nil, err
@@ -149,7 +153,7 @@ func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) 
 }
 
 const getExecutionEvent = `-- name: GetExecutionEvent :one
-SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url
+SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url, d.endpoint_id, d.signing_secret_id
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
@@ -158,11 +162,13 @@ WHERE d.id = $1
 `
 
 type GetExecutionEventRow struct {
-	EventID   pgtype.UUID
-	EventType string
-	Data      []byte
-	CreatedAt pgtype.Timestamptz
-	TargetUrl string
+	EventID         pgtype.UUID
+	EventType       string
+	Data            []byte
+	CreatedAt       pgtype.Timestamptz
+	TargetUrl       string
+	EndpointID      pgtype.UUID
+	SigningSecretID pgtype.UUID
 }
 
 // 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。
@@ -175,12 +181,14 @@ func (q *Queries) GetExecutionEvent(ctx context.Context, deliveryID pgtype.UUID)
 		&i.Data,
 		&i.CreatedAt,
 		&i.TargetUrl,
+		&i.EndpointID,
+		&i.SigningSecretID,
 	)
 	return i, err
 }
 
 const getVisibleDelivery = `-- name: GetVisibleDelivery :one
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN projects AS p ON p.id = ev.project_id
@@ -224,6 +232,7 @@ func (q *Queries) GetVisibleDelivery(ctx context.Context, arg GetVisibleDelivery
 		&i.EventDelivery.LockToken,
 		&i.EventDelivery.LockedUntil,
 		&i.EventDelivery.NextRetryAt,
+		&i.EventDelivery.SigningSecretID,
 		&i.EndpointName,
 	)
 	return i, err
@@ -258,7 +267,7 @@ func (q *Queries) GetVisibleEventID(ctx context.Context, arg GetVisibleEventIDPa
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, ep.name AS endpoint_name
+SELECT d.id, d.event_id, d.endpoint_id, d.subscription_id, d.target_url, d.status, d.created_at, d.updated_at, d.generation, d.lock_token, d.locked_until, d.next_retry_at, d.signing_secret_id, ep.name AS endpoint_name
 FROM event_deliveries AS d
 JOIN endpoints AS ep ON ep.id = d.endpoint_id
 JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
@@ -306,6 +315,7 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.EventDelivery.LockToken,
 			&i.EventDelivery.LockedUntil,
 			&i.EventDelivery.NextRetryAt,
+			&i.EventDelivery.SigningSecretID,
 			&i.EndpointName,
 		); err != nil {
 			return nil, err

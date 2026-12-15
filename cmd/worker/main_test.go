@@ -16,7 +16,7 @@ func TestRunRequiresExecutor(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+	enableConsumer(t)
 	for _, enabled := range []string{"true", "false"} {
 		t.Setenv("OUTBOX_RELAY_ENABLED", enabled)
 		if err := run(ctx, logger, nil); err == nil || !strings.Contains(err.Error(), "执行器") {
@@ -28,7 +28,7 @@ func TestRunRequiresExecutor(t *testing.T) {
 // TestRunHTTPExecutor 在连接队列前取消进程，验证正式执行器可以装配，注入空执行器仍被拒绝并释放资源。
 func TestRunHTTPExecutor(t *testing.T) {
 	workerEnv(t)
-	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+	enableConsumer(t)
 	logger := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

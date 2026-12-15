@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/nico-hua/hooklane/internal/auth"
 	"github.com/nico-hua/hooklane/internal/common/httpapi"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 )
 
 type handler struct {
@@ -14,7 +15,7 @@ type handler struct {
 	logger  *slog.Logger
 }
 
-// RegisterRoutes 在 JWT 鉴权分组下注册端点的创建、分页列表、详情及局部更新。
+// RegisterRoutes 在 JWT 鉴权分组下注册端点管理和签名密钥首次初始化接口。
 func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.Logger) {
 	h := handler{service: service, logger: logger}
 	group := protected.Group("/organisations/:organisationID/projects/:projectID/endpoints", httpapi.WithTimeout)
@@ -22,9 +23,11 @@ func RegisterRoutes(protected *gin.RouterGroup, service *Service, logger *slog.L
 	group.GET("", h.list)
 	group.GET("/:endpointID", h.get)
 	group.PATCH("/:endpointID", h.save)
+	group.POST("/:endpointID/secret", h.initializeSecret)
 }
 
 var endpointErrors = []httpapi.ErrorMapping{
+	{Err: endpointsecrets.ErrExists, Status: http.StatusConflict, Code: "endpoint_secret_exists"},
 	{Err: errInput, Status: http.StatusBadRequest, Code: "invalid_input"},
 	{Err: errNotFound, Status: http.StatusNotFound, Code: "not_found"},
 	{Err: errForbidden, Status: http.StatusForbidden, Code: "forbidden"},
@@ -76,16 +79,44 @@ func (h handler) save(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	item, err := h.service.save(c.Request.Context(), sc, changes)
+	if create {
+		item, err := h.service.create(c.Request.Context(), sc, changes)
+		if err != nil {
+			h.fail(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusCreated, item)
+		return
+	}
+	item, err := h.service.update(c.Request.Context(), sc, changes)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	status := http.StatusOK
-	if create {
-		status = http.StatusCreated
+	c.JSON(http.StatusOK, item)
+}
+
+// initializeSecret 只允许首次生成服务端密钥，不接收客户端指定的密钥或参数。
+func (h handler) initializeSecret(c *gin.Context) {
+	sc, ok := h.requestScope(c)
+	if !ok {
+		return
 	}
-	c.JSON(status, item)
+	if c.Request.ContentLength != 0 {
+		var input map[string]any
+		if !httpapi.ReadInput(c, &input) || input == nil || len(input) != 0 {
+			h.fail(c, errInput)
+			return
+		}
+	}
+	secret, err := h.service.initializeSecret(c.Request.Context(), sc)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusCreated, gin.H{"id": sc.endpointID.String(), "signing_enabled": true, "secret": secret})
 }
 
 // list 解析分页并返回当前用户在指定项目中可见的端点数组。

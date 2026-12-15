@@ -58,7 +58,9 @@ func (q *Queries) CreateEndpoint(ctx context.Context, arg CreateEndpointParams) 
 }
 
 const getVisibleEndpoint = `-- name: GetVisibleEndpoint :one
-SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at FROM endpoints AS e
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, (k.id IS NOT NULL)::boolean AS signing_enabled
+FROM endpoints AS e
+LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 JOIN projects AS p ON p.id = e.project_id
 JOIN organisation_members AS m ON m.organisation_id = p.organisation_id
 WHERE m.organisation_id = $1 AND m.user_id = $2
@@ -72,31 +74,50 @@ type GetVisibleEndpointParams struct {
 	ID             pgtype.UUID
 }
 
-func (q *Queries) GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpointParams) (Endpoint, error) {
+type GetVisibleEndpointRow struct {
+	Endpoint       Endpoint
+	SigningEnabled bool
+}
+
+func (q *Queries) GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpointParams) (GetVisibleEndpointRow, error) {
 	row := q.db.QueryRow(ctx, getVisibleEndpoint,
 		arg.OrganisationID,
 		arg.UserID,
 		arg.ProjectID,
 		arg.ID,
 	)
-	var i Endpoint
+	var i GetVisibleEndpointRow
 	err := row.Scan(
-		&i.ID,
-		&i.ProjectID,
-		&i.Name,
-		&i.TargetUrl,
-		&i.Description,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Endpoint.ID,
+		&i.Endpoint.ProjectID,
+		&i.Endpoint.Name,
+		&i.Endpoint.TargetUrl,
+		&i.Endpoint.Description,
+		&i.Endpoint.Status,
+		&i.Endpoint.CreatedAt,
+		&i.Endpoint.UpdatedAt,
+		&i.SigningEnabled,
 	)
 	return i, err
 }
 
+const hasEndpointSecret = `-- name: HasEndpointSecret :one
+SELECT EXISTS(SELECT 1 FROM endpoint_secrets WHERE endpoint_id = $1)
+`
+
+func (q *Queries) HasEndpointSecret(ctx context.Context, endpointID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasEndpointSecret, endpointID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listEndpoints = `-- name: ListEndpoints :many
-SELECT id, project_id, name, target_url, description, status, created_at, updated_at FROM endpoints
-WHERE project_id = $1
-ORDER BY created_at DESC, id DESC
+SELECT e.id, e.project_id, e.name, e.target_url, e.description, e.status, e.created_at, e.updated_at, (k.id IS NOT NULL)::boolean AS signing_enabled
+FROM endpoints AS e
+LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
+WHERE e.project_id = $1
+ORDER BY e.created_at DESC, e.id DESC
 LIMIT $3::int OFFSET $2::bigint
 `
 
@@ -106,24 +127,30 @@ type ListEndpointsParams struct {
 	PageLimit  int32
 }
 
-func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]Endpoint, error) {
+type ListEndpointsRow struct {
+	Endpoint       Endpoint
+	SigningEnabled bool
+}
+
+func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ListEndpointsRow, error) {
 	rows, err := q.db.Query(ctx, listEndpoints, arg.ProjectID, arg.PageOffset, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Endpoint
+	var items []ListEndpointsRow
 	for rows.Next() {
-		var i Endpoint
+		var i ListEndpointsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.Name,
-			&i.TargetUrl,
-			&i.Description,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Endpoint.ID,
+			&i.Endpoint.ProjectID,
+			&i.Endpoint.Name,
+			&i.Endpoint.TargetUrl,
+			&i.Endpoint.Description,
+			&i.Endpoint.Status,
+			&i.Endpoint.CreatedAt,
+			&i.Endpoint.UpdatedAt,
+			&i.SigningEnabled,
 		); err != nil {
 			return nil, err
 		}

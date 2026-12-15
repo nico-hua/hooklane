@@ -11,6 +11,7 @@ import (
 
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
@@ -19,6 +20,7 @@ import (
 )
 
 type config struct {
+	secrets          *endpointsecrets.Service
 	db               postgres.Config
 	redis            queue.Config
 	relay            producer.Config
@@ -110,7 +112,15 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	var secrets *endpointsecrets.Service
+	if consumerEnabled {
+		secrets, err = endpointsecrets.NewService(os.Getenv("ENDPOINT_ENCRYPTION_KEY"))
+		if err != nil {
+			return config{}, err
+		}
+	}
 	return config{
+		secrets:          secrets,
 		db:               db,
 		redis:            queue.Config{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: int(index)},
 		relay:            relay,

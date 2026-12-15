@@ -40,7 +40,7 @@ type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, 
 // newHTTPExecutor 为整个进程创建一个 HTTP 连接池，消费者退出后由 Worker 释放空闲连接。
 func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func()) {
 	client := dispatcher.New(cfg.httpTimeout, cfg.responseMaxBytes)
-	return executor.New(service, client), client.CloseIdleConnections
+	return executor.New(service, client, cfg.secrets), client.CloseIdleConnections
 }
 
 // run 按启用的组件装配依赖，启动失败或在途任务全部退出后释放连接池。

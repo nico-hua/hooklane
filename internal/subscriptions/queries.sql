@@ -21,9 +21,10 @@ WHERE endpoint_id = sqlc.arg(endpoint_id)
 RETURNING *;
 
 -- name: MatchSubscriptions :many
-SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url
+SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url, k.id AS signing_secret_id
 FROM endpoints AS e
 JOIN subscriptions AS s ON s.endpoint_id = e.id
+LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 WHERE e.project_id = sqlc.arg(project_id)
   AND e.status = 'active' AND s.status = 'active'
   AND (sqlc.arg(event_type)::text = ANY(s.event_types) OR '*' = ANY(s.event_types))

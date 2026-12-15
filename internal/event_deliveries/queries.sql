@@ -1,9 +1,10 @@
 -- name: CreateDeliveries :many
-INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url)
+INSERT INTO event_deliveries (event_id, endpoint_id, subscription_id, target_url, signing_secret_id)
 SELECT sqlc.arg(event_id)::uuid,
        unnest(sqlc.arg(endpoint_ids)::uuid[]),
        unnest(sqlc.arg(subscription_ids)::uuid[]),
-       unnest(sqlc.arg(target_urls)::text[])
+       unnest(sqlc.arg(target_urls)::text[]),
+       unnest(sqlc.arg(signing_secret_ids)::uuid[])
 RETURNING id;
 
 -- name: LockDelivery :one
@@ -49,7 +50,7 @@ WHERE status = 'processing' AND generation = sqlc.arg(generation)
 
 -- name: GetExecutionEvent :one
 -- 从投递快照读取 URL，端点和订阅只用于核对归属，配置变更不影响历史任务。
-SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url
+SELECT ev.id AS event_id, ev.event_type, ev.data, ev.created_at, d.target_url, d.endpoint_id, d.signing_secret_id
 FROM event_deliveries AS d
 JOIN events AS ev ON ev.id = d.event_id
 JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id

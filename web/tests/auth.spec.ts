@@ -12,6 +12,7 @@ const env = {
   ...process.env, API_PORT: '0', POSTGRES_PORT: '0', REDIS_PORT: '0',
   POSTGRES_USER: 'verify', POSTGRES_DB: 'verify', POSTGRES_PASSWORD: randomBytes(24).toString('hex'),
   JWT_SIGNING_KEY: key.toString('base64'),
+  ENDPOINT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
 }
 const tokenKey = 'hooklane.access_token'
 let vite: ViteDevServer | undefined
@@ -606,11 +607,32 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     const created = await added
     expect(created.status()).toBe(201)
     expect(created.request().postDataJSON()).toEqual({ name: '订单回调', target_url: target, description: '初始说明' })
+    expect(created.headers()['cache-control']).toContain('no-store')
+    const issued = owner.getByRole('dialog', { name: '端点创建成功' })
+    await expect(issued.getByText('请妥善保存此密钥，关闭窗口后将无法再次查看。')).toBeVisible()
+    // 仅在页面内验证复制结果，不把密钥写进真实剪贴板或测试输出。
+    await owner.evaluate(() => {
+      let copied = false
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async writeText(value: string) {
+          copied = /^whsec_[A-Za-z0-9_-]{43}$/.test(value) &&
+            value === document.querySelector('[aria-label="Signing Secret"]')?.textContent
+        },
+        async readText() { return copied ? 'ok' : 'invalid' },
+      } })
+    })
+    await issued.getByRole('button', { name: '复制密钥' }).click()
+    expect(await owner.evaluate(() => navigator.clipboard.readText())).toBe('ok')
+    expect(await owner.evaluate(() => [localStorage, sessionStorage].some(s => JSON.stringify(s).includes('whsec_')))).toBe(false)
+    await issued.getByRole('button', { name: '我已保存' }).click()
+    await expect(owner.getByLabel('Signing Secret')).toHaveCount(0)
     const stored = await request.get(apiOrigin + collection, { headers: a })
     expect(stored.status()).toBe(200)
     const persisted = await stored.json()
     expect(persisted).toHaveLength(1)
     expect(persisted[0]).toMatchObject({ name: '订单回调', target_url: target, description: '初始说明', status: 'active' })
+    expect(persisted[0].signing_enabled).toBe(true)
+    expect('secret' in persisted[0] || 'secret_ciphertext' in persisted[0]).toBe(false)
     const item = collection + '/' + persisted[0].id
     const existing = await request.post(apiOrigin + collection, { headers: a, data: { name: '保留名称', target_url: target } })
     expect(existing.status()).toBe(201)
@@ -639,6 +661,11 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     expect((await loadDetail).status()).toBe(200)
     await expect(detail.getByRole('tab', { name: '基本信息', selected: true })).toBeVisible()
     await expect(detail.getByText('初始说明')).toBeVisible()
+    for (const label of ['HMAC-SHA256', 'X-Hooklane-Signature', 'X-Hooklane-Timestamp']) {
+      await expect(detail.getByText(label, { exact: true })).toBeVisible()
+    }
+    await expect(detail.getByRole('button', { name: '生成签名密钥' })).toHaveCount(0)
+    await expect(detail.getByLabel('Signing Secret')).toHaveCount(0)
     await detail.getByRole('button', { name: '编辑端点' }).click()
     const save = form.getByRole('button', { name: '保存修改' })
     await expect(save).toBeDisabled()
@@ -668,12 +695,16 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await expect(dialog).toContainText('停用后可以重新启用')
     await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
     await owner.keyboard.press('Escape')
-    await expect(detail.getByText('已启用', { exact: true })).toBeVisible()
+    await expect(toggle).toBeVisible()
+    await expect(toggle).toHaveText('已启用')
+    await expect(toggle).toBeChecked()
     await toggle.click()
     await verifyPatch(dialog.getByRole('button', { name: '确认停用' }), { status: 'disabled' })
     await expect(detail.getByText('已停用', { exact: true })).toBeVisible()
     await verifyPatch(toggle, { status: 'active' })
-    await expect(detail.getByText('已启用', { exact: true })).toBeVisible()
+    await expect(toggle).toBeVisible()
+    await expect(toggle).toHaveText('已启用')
+    await expect(toggle).toBeChecked()
     await detail.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(rowToggle).toBeChecked()
     await expect(area.getByText(target + '?v=2', { exact: true })).toBeVisible()
@@ -691,6 +722,31 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await expect(memberDetail.getByRole('switch')).toHaveCount(0)
     await expect(memberDetail.getByRole('button', { name: /编辑端点|停用端点|启用端点/ })).toHaveCount(0)
     expect((await request.patch(apiOrigin + item, { headers: b, data: { status: 'disabled' } })).status()).toBe(403)
+
+    await expect(memberDetail.getByText('HMAC-SHA256')).toBeVisible()
+    await expect(memberDetail.getByRole('button', { name: '生成签名密钥' })).toHaveCount(0)
+    await expect(memberDetail.getByLabel('Signing Secret')).toHaveCount(0)
+    // 在本次临时 Compose 数据库中直接建立没有密钥的历史端点。
+    const firstID = first.split('/').at(-1)!
+    if (!/^[a-f0-9-]{36}$/.test(firstID)) throw new Error('无效的测试项目 ID')
+    compose('exec', '-T', 'postgres', 'psql', '-U', 'verify', '-d', 'verify', '-v', 'ON_ERROR_STOP=1', '-c',
+      `INSERT INTO endpoints(project_id,name,target_url) VALUES('${firstID}','历史端点','https://example.invalid/old')`)
+    await Promise.all([owner.reload(), member.reload()])
+    for (const page of [owner, member]) {
+      await panel(page).getByRole('button', { name: '历史端点', exact: true }).click()
+      await expect(page.getByRole('dialog', { name: '端点详情' })).toContainText('未启用')
+    }
+    await expect(memberDetail.getByRole('button', { name: '生成签名密钥' })).toHaveCount(0)
+    const initialized = owner.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/secret'))
+    await detail.getByRole('button', { name: '生成签名密钥' }).click()
+    expect((await initialized).status()).toBe(201)
+    const initializedDialog = owner.getByRole('dialog', { name: '签名密钥已生成' })
+    await expect(initializedDialog.getByLabel('Signing Secret')).toBeVisible()
+    await owner.keyboard.press('Escape')
+    await expect(owner.getByLabel('Signing Secret')).toHaveCount(0)
+    await expect(detail.getByText('HMAC-SHA256')).toBeVisible()
+    await expect(detail.getByRole('button', { name: '生成签名密钥' })).toHaveCount(0)
+    await detail.getByRole('button', { name: '关闭', exact: true }).click()
 
     const expected = Array.from({ length: 21 }, (_, i) => '审计-' + (i + 1))
     for (const name of expected) {
@@ -737,6 +793,40 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await owner.setViewportSize({ width: 375, height: 812 })
     await expect.poll(list.pageSize).toBeLessThan(largeSize)
     await list.checkAllPages(expected)
+
+    // 模拟服务端已经提交但浏览器没有收到一次性响应。客户端只应读取列表。
+    const secondCollection = '/v1' + second + '/endpoints'
+    let writes = 0
+    owner.on('request', req => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === secondCollection) writes++
+    })
+    await owner.route('**' + secondCollection, async route => {
+      const result = await route.fetch()
+      expect(result.status()).toBe(201)
+      await route.abort('connectionclosed')
+    }, { times: 1 })
+    await area.getByRole('button', { name: '创建端点' }).click()
+    await name.fill('响应丢失')
+    await url.fill(target)
+    await submit.click()
+    await expect(form.getByRole('alert')).toContainText('未能确认创建结果')
+    await form.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(area.getByRole('button', { name: '响应丢失', exact: true })).toBeVisible()
+    expect(writes).toBe(1)
+    await expect(issued).toHaveCount(0)
+
+    // 在弹窗打开时离开项目，浏览器前进回到原页面也不能还原明文。
+    await area.getByRole('button', { name: '创建端点' }).click()
+    await name.fill('离开项目')
+    await url.fill(target)
+    await submit.click()
+    await expect(issued.getByLabel('Signing Secret')).toBeVisible()
+    await owner.goBack()
+    await expect(owner.getByRole('link', { name: '审计项目' })).toBeVisible()
+    await owner.goForward()
+    await expect(panel(owner).getByRole('button', { name: '离开项目', exact: true })).toBeVisible()
+    await expect(owner.getByLabel('Signing Secret')).toHaveCount(0)
+    expect(await owner.evaluate(() => document.body.textContent?.includes('whsec_'))).toBe(false)
     expect(targetRequests).toBe(0)
   } finally {
     await Promise.all([owner.close(), member.close()])

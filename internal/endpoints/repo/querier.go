@@ -13,8 +13,9 @@ import (
 type Querier interface {
 	CountEndpoints(ctx context.Context, projectID pgtype.UUID) (int64, error)
 	CreateEndpoint(ctx context.Context, arg CreateEndpointParams) (Endpoint, error)
-	GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpointParams) (Endpoint, error)
-	ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]Endpoint, error)
+	GetVisibleEndpoint(ctx context.Context, arg GetVisibleEndpointParams) (GetVisibleEndpointRow, error)
+	HasEndpointSecret(ctx context.Context, endpointID pgtype.UUID) (bool, error)
+	ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ListEndpointsRow, error)
 	LockEndpointMemberRole(ctx context.Context, arg LockEndpointMemberRoleParams) (string, error)
 	UpdateEndpoint(ctx context.Context, arg UpdateEndpointParams) (Endpoint, error)
 }

@@ -3,9 +3,14 @@
 package tests
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +55,7 @@ func (c consumerFixture) startWebhookConsumer(t *testing.T, d *dispatcher.Dispat
 	t.Helper()
 	t.Cleanup(d.CloseIdleConnections)
 	service := eventdeliveries.NewService(c.pool)
-	handler, err := consumer.NewHandler(service, executor.New(service, d), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
+	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +172,18 @@ func (c consumerFixture) checkWebhookRequest(t *testing.T, r *http.Request) {
 			Amount  int   `json:"amount"`
 		} `json:"data"`
 	}
-	dec := json.NewDecoder(r.Body)
+	body, readErr := io.ReadAll(r.Body)
+	ts := r.Header.Get("X-Hooklane-Timestamp")
+	sent, parseErr := strconv.ParseInt(ts, 10, 64)
+	mac := hmac.New(sha256.New, c.signingKey)
+	mac.Write([]byte(r.Header.Get("X-Hooklane-Delivery-Id") + "." + ts + "."))
+	mac.Write(body)
+	expected := "v1=" + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if readErr != nil || parseErr != nil || sent < time.Now().Unix()-300 || sent > time.Now().Unix()+300 ||
+		!hmac.Equal([]byte(expected), []byte(r.Header.Get("X-Hooklane-Signature"))) {
+		t.Error("接收方使用创建端点时取得的密钥验签失败")
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&payload) != nil || payload.EventType != "order.paid" ||
 		payload.Data.OrderID != 9007199254740993 || payload.Data.Amount != 199 {

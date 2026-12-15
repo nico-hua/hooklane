@@ -82,9 +82,10 @@ func (q *Queries) GetVisibleSubscription(ctx context.Context, arg GetVisibleSubs
 }
 
 const matchSubscriptions = `-- name: MatchSubscriptions :many
-SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url
+SELECT s.id AS subscription_id, e.id AS endpoint_id, e.target_url, k.id AS signing_secret_id
 FROM endpoints AS e
 JOIN subscriptions AS s ON s.endpoint_id = e.id
+LEFT JOIN endpoint_secrets AS k ON k.endpoint_id = e.id
 WHERE e.project_id = $1
   AND e.status = 'active' AND s.status = 'active'
   AND ($2::text = ANY(s.event_types) OR '*' = ANY(s.event_types))
@@ -97,9 +98,10 @@ type MatchSubscriptionsParams struct {
 }
 
 type MatchSubscriptionsRow struct {
-	SubscriptionID pgtype.UUID
-	EndpointID     pgtype.UUID
-	TargetUrl      string
+	SubscriptionID  pgtype.UUID
+	EndpointID      pgtype.UUID
+	TargetUrl       string
+	SigningSecretID pgtype.UUID
 }
 
 func (q *Queries) MatchSubscriptions(ctx context.Context, arg MatchSubscriptionsParams) ([]MatchSubscriptionsRow, error) {
@@ -111,7 +113,12 @@ func (q *Queries) MatchSubscriptions(ctx context.Context, arg MatchSubscriptions
 	var items []MatchSubscriptionsRow
 	for rows.Next() {
 		var i MatchSubscriptionsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.EndpointID, &i.TargetUrl); err != nil {
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.EndpointID,
+			&i.TargetUrl,
+			&i.SigningSecretID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

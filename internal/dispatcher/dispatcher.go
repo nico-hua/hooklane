@@ -11,19 +11,21 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
-// Request 来自已持久化的事件与地址快照，投递标识仅写入请求头。
+// Request 来自已持久化的事件与地址快照。SigningSecret 仅在发送期间用于计算签名，nil 表示历史无签名投递。
 type Request struct {
-	EventID    string          `json:"id"`
-	EventType  string          `json:"event_type"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Data       json.RawMessage `json:"data"`
-	DeliveryID string          `json:"-"`
-	TargetURL  string          `json:"-"`
+	SigningSecret []byte          `json:"-"`
+	EventID       string          `json:"id"`
+	EventType     string          `json:"event_type"`
+	CreatedAt     time.Time       `json:"created_at"`
+	Data          json.RawMessage `json:"data"`
+	DeliveryID    string          `json:"-"`
+	TargetURL     string          `json:"-"`
 }
 
 // Result 只返回可持久化的摘要。未收到响应时状态码为零，无法确定对方是否收到时标记 Uncertain。
@@ -50,6 +52,9 @@ func (d *Dispatcher) Send(ctx context.Context, input Request) (result Result) {
 	defer func() { result.Duration = time.Since(started) }()
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
+	if input.SigningSecret != nil && len(input.SigningSecret) != 32 {
+		return Result{ErrorKind: "signing_secret_unavailable"}
+	}
 	input.CreatedAt = input.CreatedAt.UTC()
 	body, err := json.Marshal(input)
 	if err != nil || strings.ContainsAny(input.EventType, "\r\n\x00") {
@@ -68,6 +73,11 @@ func (d *Dispatcher) Send(ctx context.Context, input Request) (result Result) {
 	req.Header.Set("X-Hooklane-Event-Id", input.EventID)
 	req.Header.Set("X-Hooklane-Delivery-Id", input.DeliveryID)
 	req.Header.Set("X-Hooklane-Event-Type", input.EventType)
+	if input.SigningSecret != nil {
+		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set("X-Hooklane-Timestamp", timestamp)
+		req.Header.Set("X-Hooklane-Signature", signature(input.SigningSecret, input.DeliveryID, timestamp, body))
+	}
 	var written atomic.Bool
 	trace := &httptrace.ClientTrace{
 		// 一旦开始写出请求，就不能再把连接中断视为明确的连接失败。

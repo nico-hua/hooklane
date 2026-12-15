@@ -3,6 +3,8 @@
 package tests
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/nico-hua/hooklane/api"
 	"github.com/nico-hua/hooklane/internal/api_keys"
 	"github.com/nico-hua/hooklane/internal/auth"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
@@ -22,8 +25,20 @@ import (
 	"github.com/nico-hua/hooklane/internal/users"
 )
 
+// testSecrets 为每个隔离环境生成临时主密钥，仅由该环境的 API 和执行器共享。
+func testSecrets(t *testing.T) *endpointsecrets.Service {
+	t.Helper()
+	key := make([]byte, 32)
+	rand.Read(key)
+	s, err := endpointsecrets.NewService(base64.StdEncoding.EncodeToString(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 // newTestRouter 用测试数据库和签名密钥装配生产路由，确保测试经过实际的鉴权分组。
-func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
+func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *endpointsecrets.Service) http.Handler {
 	t.Helper()
 	accounts, err := auth.NewService(users.NewService(pool), key)
 	if err != nil {
@@ -35,7 +50,7 @@ func newTestRouter(t *testing.T, pool *pgxpool.Pool, key []byte) http.Handler {
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
-		Endpoints:     endpoints.NewService(pool),
+		Endpoints:     endpoints.NewService(pool, secrets),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
 		Events:        events.NewService(pool),

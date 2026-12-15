@@ -20,6 +20,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/testcontainers/testcontainers-go"
 	tcpg "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
@@ -30,9 +31,10 @@ const (
 )
 
 type orgFixture struct {
-	pool   *pgxpool.Pool
-	router http.Handler
-	key    []byte
+	pool    *pgxpool.Pool
+	router  http.Handler
+	key     []byte
+	secrets *endpointsecrets.Service
 }
 
 type orgAccount struct{ id, token string }
@@ -66,7 +68,8 @@ func newOrgFixture(t *testing.T) orgFixture {
 			filepath.Join(schema, "subscriptions.sql"), filepath.Join(schema, "events.sql"),
 			filepath.Join(schema, "event_deliveries.sql"), filepath.Join(schema, "api_keys.sql"),
 			filepath.Join(schema, "outbox_events.sql"), filepath.Join(schema, "delivery_leases.sql"),
-			filepath.Join(schema, "delivery_attempts.sql")),
+			filepath.Join(schema, "delivery_attempts.sql"),
+			filepath.Join(schema, "endpoint_secrets.sql")),
 		tcpg.BasicWaitStrategies())
 	testcontainers.CleanupContainer(t, db)
 	if err != nil {
@@ -83,8 +86,9 @@ func newOrgFixture(t *testing.T) orgFixture {
 	t.Cleanup(pool.Close)
 	key := make([]byte, 32)
 	rand.Read(key)
-	router := newTestRouter(t, pool, key)
-	return orgFixture{pool, router, key}
+	secrets := testSecrets(t)
+	router := newTestRouter(t, pool, key, secrets)
+	return orgFixture{pool, router, key, secrets}
 }
 
 // TestOrganisations 使用同一临时数据库验证 HTTP 权限、邀请和并发写入，子测试各自建立账户。
@@ -103,6 +107,7 @@ func TestOrganisations(t *testing.T) {
 	t.Run("projectScope", f.projectScope)
 	t.Run("projectPagination", f.projectPagination)
 	t.Run("endpointLifecycle", f.endpointLifecycle)
+	t.Run("endpointSecrets", f.endpointSecrets)
 	t.Run("endpointInput", f.endpointInput)
 	t.Run("endpointScope", f.endpointScope)
 	t.Run("endpointPagination", f.endpointPagination)
@@ -178,10 +183,10 @@ func (f orgFixture) call(ctx context.Context, method, path, token, body string) 
 func expectOrgStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if rec.Code != status {
-		t.Fatalf("状态码为 %d，期望 %d，响应为 %s", rec.Code, status, rec.Body)
+		t.Fatalf("状态码为 %d，期望 %d", rec.Code, status)
 	}
 	if status == 204 && rec.Body.Len() != 0 {
-		t.Fatalf("204 携带了正文 %s", rec.Body)
+		t.Fatalf("204 携带了 %d 字节正文", rec.Body.Len())
 	}
 	if status >= 400 && len(rec.Header().Values("X-Total-Count")) != 0 {
 		t.Fatalf("错误响应 %d 不应返回 X-Total-Count", status)
@@ -189,7 +194,7 @@ func expectOrgStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, c
 	if code != "" {
 		var failure struct{ Code string }
 		if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || failure.Code != code {
-			t.Fatalf("期望错误码 %s，响应为 %s", code, rec.Body)
+			t.Fatalf("期望错误码 %s，实际为 %q", code, failure.Code)
 		}
 	}
 }
@@ -200,7 +205,7 @@ func orgJSON[T any](t *testing.T, rec *httptest.ResponseRecorder, status int) T 
 	expectOrgStatus(t, rec, status, "")
 	var data T
 	if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
-		t.Fatalf("无法解析响应 %s：%v", rec.Body, err)
+		t.Fatalf("无法解析响应，HTTP 状态码 %d，错误类型 %T", rec.Code, err)
 	}
 	return data
 }

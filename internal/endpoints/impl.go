@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/endpoints/repo"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 )
@@ -23,31 +24,34 @@ var (
 
 // Service 使用调用方持有的共享连接池执行端点查询与写入。
 type Service struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	secrets *endpointsecrets.Service
 }
 
 // NewService 创建端点服务，连接池的关闭由调用方负责。
-func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool}
+func NewService(pool *pgxpool.Pool, secrets *endpointsecrets.Service) *Service {
+	return &Service{pool: pool, secrets: secrets}
 }
 
 // Endpoint 是组织成员可查看的端点配置。
 type Endpoint struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Name        string    `json:"name"`
-	TargetURL   string    `json:"target_url"`
-	Description string    `json:"description"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	SigningEnabled bool      `json:"signing_enabled"`
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"project_id"`
+	Name           string    `json:"name"`
+	TargetURL      string    `json:"target_url"`
+	Description    string    `json:"description"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // publicEndpoint 将数据库行转换为接口返回的公开字段。
-func publicEndpoint(row repo.Endpoint) Endpoint {
+func publicEndpoint(row repo.Endpoint, enabled bool) Endpoint {
 	return Endpoint{
-		ID: row.ID.String(), ProjectID: row.ProjectID.String(), Name: row.Name, TargetURL: row.TargetUrl,
-		Description: row.Description, Status: row.Status, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
+		ID: row.ID.String(), ProjectID: row.ProjectID.String(), Name: row.Name,
+		TargetURL: row.TargetUrl, Description: row.Description, Status: row.Status,
+		SigningEnabled: enabled, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
@@ -64,13 +68,11 @@ func optionalText(value *string) pgtype.Text {
 	return pgtype.Text{String: *value, Valid: true}
 }
 
-// save 在同一事务中验证完整归属、锁定项目及成员角色，再创建或仅更新请求指定的列。
-func (s *Service) save(ctx context.Context, sc scope, changes fields) (Endpoint, error) {
-	var row repo.Endpoint
-	// 共享锁使成员资格和项目归属在提交前保持有效，更新使用数据库中的最新行值。
+// withOwner 在同一事务中锁定成员和项目，验证路径归属，写入和密钥初始化共享权限检查。
+func (s *Service) withOwner(ctx context.Context, sc scope, write func(pgx.Tx) error) error {
+	// 共享锁使成员资格和项目归属在提交前保持有效。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		q := repo.New(tx)
-		role, err := q.LockEndpointMemberRole(ctx, repo.LockEndpointMemberRoleParams{
+		role, err := repo.New(tx).LockEndpointMemberRole(ctx, repo.LockEndpointMemberRoleParams{
 			OrganisationID: sc.orgID, ProjectID: sc.projectID, UserID: sc.userID, EndpointID: sc.endpointID,
 		})
 		if err != nil {
@@ -79,34 +81,86 @@ func (s *Service) save(ctx context.Context, sc scope, changes fields) (Endpoint,
 		if role != "owner" {
 			return errForbidden
 		}
-		if sc.endpointID.Valid {
-			row, err = q.UpdateEndpoint(ctx, repo.UpdateEndpointParams{
-				ProjectID: sc.projectID, ID: sc.endpointID, Name: optionalText(changes.name), TargetUrl: optionalText(changes.targetURL),
-				Description: optionalText(changes.description), Status: optionalText(changes.status),
-			})
-		} else {
-			row, err = q.CreateEndpoint(ctx, repo.CreateEndpointParams{
-				ProjectID: sc.projectID, Name: *changes.name, TargetUrl: *changes.targetURL, Description: optionalText(changes.description).String,
-			})
-		}
-		return err
+		return write(tx)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Endpoint{}, errNotFound
+		return errNotFound
 	}
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "endpoints_project_name_key" {
-			return Endpoint{}, errNameTaken
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "endpoints_project_name_key" {
+		return errNameTaken
+	}
+	return err
+}
+
+// createdEndpoint 仅用于创建响应，列表、详情和更新均使用不含密钥的 Endpoint。
+type createdEndpoint struct {
+	Endpoint
+	Secret string `json:"secret"`
+}
+
+// create 将新端点和密钥一起提交，提交失败不返回明文。
+func (s *Service) create(ctx context.Context, sc scope, changes fields) (createdEndpoint, error) {
+	var item createdEndpoint
+	// 密钥绑定数据库为端点分配的 UUID。
+	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
+		row, err := repo.New(tx).CreateEndpoint(ctx, repo.CreateEndpointParams{
+			ProjectID: sc.projectID, Name: *changes.name, TargetUrl: *changes.targetURL, Description: optionalText(changes.description).String,
+		})
+		if err != nil {
+			return err
 		}
-		return Endpoint{}, err
+		item.Endpoint = publicEndpoint(row, true)
+		item.Secret, err = s.secrets.Create(ctx, tx, row.ID)
+		return err
+	})
+	if err != nil {
+		return createdEndpoint{}, err
 	}
-	return publicEndpoint(row), nil
+	return item, nil
+}
+
+// initializeSecret 为历史端点首次启用签名，唯一约束裁决并发写入。
+func (s *Service) initializeSecret(ctx context.Context, sc scope) (string, error) {
+	var secret string
+	// 先确认当前用户拥有路径中的端点，再尝试插入。
+	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
+		var err error
+		secret, err = s.secrets.Create(ctx, tx, sc.endpointID)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// update 仅修改请求中明确指定的公开字段，保持签名密钥不变。
+func (s *Service) update(ctx context.Context, sc scope, changes fields) (Endpoint, error) {
+	var item Endpoint
+	// 在更新事务中读取签名状态，无需读取密文。
+	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
+		q := repo.New(tx)
+		row, err := q.UpdateEndpoint(ctx, repo.UpdateEndpointParams{
+			ProjectID: sc.projectID, ID: sc.endpointID, Name: optionalText(changes.name), TargetUrl: optionalText(changes.targetURL),
+			Description: optionalText(changes.description), Status: optionalText(changes.status),
+		})
+		if err != nil {
+			return err
+		}
+		enabled, err := q.HasEndpointSecret(ctx, row.ID)
+		if err != nil {
+			return err
+		}
+		item = publicEndpoint(row, enabled)
+		return nil
+	})
+	return item, err
 }
 
 // list 在同一只读快照中确认项目可见性并读取端点分页与总数，包含已停用端点。
 func (s *Service) list(ctx context.Context, sc scope, limit int32, offset int64) ([]Endpoint, int64, error) {
-	var rows []repo.Endpoint
+	var rows []repo.ListEndpointsRow
 	var total int64
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	// 项目可见时才执行列表查询，保证空项目与不可见项目的响应不同。
@@ -133,7 +187,7 @@ func (s *Service) list(ctx context.Context, sc scope, limit int32, offset int64)
 	}
 	items := make([]Endpoint, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, publicEndpoint(row))
+		items = append(items, publicEndpoint(row.Endpoint, row.SigningEnabled))
 	}
 	return items, total, nil
 }
@@ -149,5 +203,5 @@ func (s *Service) get(ctx context.Context, sc scope) (Endpoint, error) {
 	if err != nil {
 		return Endpoint{}, err
 	}
-	return publicEndpoint(row), nil
+	return publicEndpoint(row.Endpoint, row.SigningEnabled), nil
 }

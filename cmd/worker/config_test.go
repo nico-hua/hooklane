@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 func workerEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
+		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "ENDPOINT_ENCRYPTION_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
@@ -25,6 +27,31 @@ func workerEnv(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("POSTGRES_PASSWORD", "test-only")
+}
+
+// enableConsumer 为测试消费者临时生成独立主密钥。
+func enableConsumer(t *testing.T) {
+	t.Helper()
+	key := make([]byte, 32)
+	rand.Read(key)
+	t.Setenv("ENDPOINT_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(key))
+	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+}
+
+// TestConsumerMasterKey 验证仅发布时无需主密钥，启用消费后配置缺失或无效必须拒绝启动。
+func TestConsumerMasterKey(t *testing.T) {
+	workerEnv(t)
+	for _, value := range []string{"", "invalid"} {
+		t.Setenv("ENDPOINT_ENCRYPTION_KEY", value)
+		t.Setenv("DELIVERY_CONSUMER_ENABLED", "false")
+		if _, err := loadConfig(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "ENDPOINT_ENCRYPTION_KEY") {
+			t.Fatal("消费者未拒绝无效主密钥")
+		}
+	}
 }
 
 // TestLoadConfig 验证 Worker 默认只发布，并且消费参数可独立于发布参数设置。
@@ -66,7 +93,7 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("OUTBOX_PUBLISH_CONCURRENCY", "2")
 	t.Setenv("OUTBOX_PUBLISH_TIMEOUT", "1s")
 	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
-	t.Setenv("DELIVERY_CONSUMER_ENABLED", "true")
+	enableConsumer(t)
 	t.Setenv("WORKER_CONCURRENCY", "7")
 	t.Setenv("DELIVERY_LEASE_DURATION", "16s")
 	t.Setenv("DELIVERY_TASK_TIMEOUT", "11s")

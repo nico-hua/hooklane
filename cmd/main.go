@@ -63,7 +63,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
 		Projects:      projects.NewService(pool),
-		Endpoints:     endpoints.NewService(pool),
+		Endpoints:     endpoints.NewService(pool, cfg.secrets),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
 		Events:        events.NewService(pool),
