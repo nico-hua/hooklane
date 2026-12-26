@@ -19,6 +19,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/organisations"
 	"github.com/nico-hua/hooklane/internal/projects"
 	"github.com/nico-hua/hooklane/internal/subscriptions"
+	"github.com/nico-hua/hooklane/internal/tracing"
 )
 
 // Dependencies 包含进程已初始化的服务，以及就绪探针使用的连接池。
@@ -41,7 +42,7 @@ type Dependencies struct {
 // NewRouter 分离公开、后台 JWT 和外部项目密钥路由，外部鉴权与事件处理共用请求期限。
 func NewRouter(d Dependencies) *gin.Engine {
 	engine := gin.New()
-	engine.Use(d.Metrics.Middleware)
+	engine.Use(d.Metrics.Middleware, tracing.Middleware)
 	engine.GET("/metrics", gin.WrapH(d.Metrics.Handler()))
 	health.RegisterRoutes(engine, d.Pool, d.Logger)
 	v1 := engine.Group("/v1")

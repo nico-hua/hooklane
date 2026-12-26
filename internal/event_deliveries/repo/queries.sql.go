@@ -501,7 +501,8 @@ func (q *Queries) ListProjectDeliveries(ctx context.Context, arg ListProjectDeli
 const lockDelivery = `-- name: LockDelivery :one
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
-           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
+           o.status AS outbox_status, o.generation AS outbox_generation, o.traceparent, o.tracestate,
+           ep.name AS endpoint_name,
            p.organisation_id, ep.max_concurrency, ep.rate_limit, ep.rate_limit_burst, ep.circuit_breaker_enabled
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
@@ -513,6 +514,7 @@ WITH locked AS MATERIALIZED (
     FOR UPDATE OF d FOR SHARE OF o
 )
 SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+       COALESCE(traceparent, '')::text AS trace_parent, COALESCE(tracestate, '')::text AS trace_state,
        organisation_id, max_concurrency, rate_limit, rate_limit_burst, circuit_breaker_enabled,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked
@@ -529,6 +531,8 @@ type LockDeliveryRow struct {
 	OutboxStatus          string
 	OutboxGeneration      int32
 	EndpointName          string
+	TraceParent           string
+	TraceState            string
 	OrganisationID        pgtype.UUID
 	MaxConcurrency        int32
 	RateLimit             int32
@@ -547,6 +551,8 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 		&i.OutboxStatus,
 		&i.OutboxGeneration,
 		&i.EndpointName,
+		&i.TraceParent,
+		&i.TraceState,
 		&i.OrganisationID,
 		&i.MaxConcurrency,
 		&i.RateLimit,

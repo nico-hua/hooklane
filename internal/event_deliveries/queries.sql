@@ -11,7 +11,8 @@ RETURNING id;
 -- 锁定投递和对应的 Outbox，等到行锁生效后才判断执行租约。端点和订阅的启停不会改变已生成的投递。
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
-           o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
+           o.status AS outbox_status, o.generation AS outbox_generation, o.traceparent, o.tracestate,
+           ep.name AS endpoint_name,
            p.organisation_id, ep.max_concurrency, ep.rate_limit, ep.rate_limit_burst, ep.circuit_breaker_enabled
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
@@ -23,6 +24,7 @@ WITH locked AS MATERIALIZED (
     FOR UPDATE OF d FOR SHARE OF o
 )
 SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+       COALESCE(traceparent, '')::text AS trace_parent, COALESCE(tracestate, '')::text AS trace_state,
        organisation_id, max_concurrency, rate_limit, rate_limit_burst, circuit_breaker_enabled,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked;

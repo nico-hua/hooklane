@@ -8,6 +8,8 @@ import (
 	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/queue/inspection"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // RecoverPending 核查一页已发布的待投递任务。正常排队和查询异常的记录也推进游标，下一轮再检查。
@@ -76,20 +78,27 @@ func (r *Recovery) checkPublication(ctx context.Context, item outbox.Publication
 		return false
 	}
 
+	// 仅为需要数据库复核的重置操作建 Span，正常排队的任务不会在每轮扫描时产生追踪数据。
+	ctx, span := tracing.Start(tracing.Restore(ctx, item.TraceParent, item.TraceState), "delivery.recover")
+	defer span.End()
+	span.SetAttributes(attribute.String("recovery", "pending"), attribute.String("delivery_id", task.DeliveryID),
+		attribute.Int("generation", int(item.Generation)), attribute.String("reason", reason))
 	writeCtx, cancelWrite := context.WithTimeout(ctx, dbTimeout)
 	defer cancelWrite()
 	changed, err := outbox.ResetPublication(writeCtx, r.pool, item)
 	if err != nil {
+		tracing.Fail(span, "reset_failed")
 		if ctx.Err() == nil {
-			log.Error("重置发布记录失败", "result", "reset_failed", "timeout", errors.Is(err, context.DeadlineExceeded))
+			log.ErrorContext(ctx, "重置发布记录失败", "result", "reset_failed", "timeout", errors.Is(err, context.DeadlineExceeded))
 		}
 		return false
 	}
+	span.SetAttributes(attribute.Bool("changed", changed))
 	if changed {
 		r.metrics.Recover("pending")
-		log.Info("已恢复待发布任务", "result", "ready", "reason", reason)
+		log.InfoContext(ctx, "已恢复待发布任务", "result", "ready", "reason", reason)
 	} else {
-		log.Debug("投递或发布状态已变化，跳过补发", "result", "skipped")
+		log.DebugContext(ctx, "投递或发布状态已变化，跳过补发", "result", "skipped")
 	}
 	return changed
 }

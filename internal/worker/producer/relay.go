@@ -14,6 +14,9 @@ import (
 	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Config 限定单个 Relay 的领取规模、队列水位、租约和发布时间。
@@ -95,7 +98,7 @@ func (r *Relay) Run(ctx context.Context) {
 	select {
 	case <-done:
 	case <-timer.C:
-		r.logger.Warn("Relay 排空超时，取消剩余任务")
+		r.logger.WarnContext(ctx, "Relay 排空超时，取消剩余任务")
 		cancel()
 		<-done
 	}
@@ -151,14 +154,14 @@ func (r *Relay) runOnce(ctx, work context.Context) (int, error) {
 	rows, err := r.claim(ctx, limit)
 	if err != nil {
 		if ctx.Err() == nil {
-			r.logger.Error("Outbox 领取失败")
+			r.logger.ErrorContext(ctx, "Outbox 领取失败")
 		}
 		return 0, err
 	}
 	if len(rows) == 0 {
 		return 0, nil
 	}
-	r.logger.Info("已领取 Outbox 任务", "count", len(rows))
+	r.logger.InfoContext(ctx, "已领取 Outbox 任务", "count", len(rows))
 	var wg sync.WaitGroup
 	results := make([]error, len(rows))
 	for i, row := range rows {
@@ -174,12 +177,26 @@ func (r *Relay) runOnce(ctx, work context.Context) (int, error) {
 // publish 入队与回写分别设限。确认失败时不主动重发，保留租约等待到期恢复。
 func (r *Relay) publish(ctx context.Context, row repo.ClaimOutboxEventsRow) error {
 	task := queue.Task{OutboxID: row.ID.String(), DeliveryID: row.DeliveryID.String(), Generation: row.Generation}
+	// 同批任务可能属于不同事件。只从当前行恢复父节点，沿用发布协程的排空和取消信号。
+	ctx = tracing.Restore(ctx, row.TraceParent, row.TraceState)
+	ctx, span := tracing.Start(ctx, "outbox.publish", trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(attribute.String("outbox_id", task.OutboxID), attribute.String("delivery_id", task.DeliveryID),
+			attribute.Int("generation", int(task.Generation)), attribute.Int("publish_attempt", int(row.PublishAttempts))))
+	defer span.End()
 	logger := r.logger.With("outbox_id", task.OutboxID, "delivery_id", task.DeliveryID, "generation", task.Generation, "attempt", row.PublishAttempts)
 	sendCtx, cancel := context.WithTimeout(ctx, r.cfg.PublishTimeout)
+	sendCtx, enqueue := tracing.Start(sendCtx, "asynq.enqueue", trace.WithSpanKind(trace.SpanKindClient))
 	sendErr := r.publisher.Enqueue(sendCtx, task)
 	cancel()
+	var reason string
+	if sendErr != nil {
+		reason = failureReason(sendErr)
+		tracing.Fail(enqueue, reason)
+	}
+	enqueue.End()
 	if ctx.Err() != nil {
-		logger.Warn("发布中断，等待租约恢复")
+		tracing.Fail(span, "publish_canceled")
+		logger.WarnContext(ctx, "发布中断，等待租约恢复")
 		return ctx.Err()
 	}
 
@@ -191,24 +208,27 @@ func (r *Relay) publish(ctx context.Context, row repo.ClaimOutboxEventsRow) erro
 		n, err = r.queries.MarkOutboxPublished(dbCtx, repo.MarkOutboxPublishedParams{ID: row.ID, LockToken: row.LockToken})
 	} else {
 		delay := retryDelay(row.PublishAttempts)
-		reason := failureReason(sendErr)
-		logger.Warn("Outbox 发布失败", "reason", reason, "retry_delay", delay)
+		logger.WarnContext(ctx, "Outbox 发布失败", "reason", reason, "retry_delay", delay)
 		n, err = r.queries.ReleaseOutboxEvent(dbCtx, repo.ReleaseOutboxEventParams{
 			ID: row.ID, LockToken: row.LockToken, RetryDelay: interval(delay),
 			LastError: pgtype.Text{String: reason, Valid: true},
 		})
 	}
 	if err != nil {
-		logger.Error("Outbox 状态回写失败，等待租约恢复", "enqueued", sendErr == nil)
+		tracing.Fail(span, "publish_write_failed")
+		logger.ErrorContext(ctx, "Outbox 状态回写失败，等待租约恢复", "enqueued", sendErr == nil)
 		return err
 	}
 	if n != 1 {
-		logger.Warn("Outbox 租约已失效，放弃回写", "enqueued", sendErr == nil)
+		tracing.Fail(span, "publish_lease_lost")
+		logger.WarnContext(ctx, "Outbox 租约已失效，放弃回写", "enqueued", sendErr == nil)
 		return errors.New("Outbox 租约已失效")
 	}
 	r.metrics.Publish(sendErr == nil)
 	if sendErr == nil {
-		logger.Info("Outbox 发布成功")
+		logger.InfoContext(ctx, "Outbox 发布成功")
+	} else {
+		tracing.Fail(span, reason)
 	}
 	return sendErr
 }

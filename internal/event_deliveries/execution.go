@@ -19,6 +19,7 @@ import (
 type Execution struct {
 	Secret                        *endpointsecrets.Snapshot `json:"-"`
 	AttemptID                     pgtype.UUID
+	AttemptNumber                 int32
 	EventID, EventType, TargetURL string
 	Data                          []byte
 	CreatedAt                     time.Time
@@ -96,7 +97,7 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 			return err
 		}
 		item = Execution{
-			Secret:    snapshot,
+			Secret: snapshot, AttemptNumber: attempt.AttemptNumber,
 			AttemptID: attempt.ID, EventID: event.EventID.String(), EventType: event.EventType,
 			TargetURL: event.TargetUrl, Data: event.Data, CreatedAt: event.CreatedAt.Time,
 		}

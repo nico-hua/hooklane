@@ -19,6 +19,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
+	"github.com/nico-hua/hooklane/internal/tracing"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
@@ -30,7 +31,8 @@ import (
 func main() {
 	// 拒绝未知选项，避免旧的运维命令意外启动常驻进程。
 	flag.Parse()
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	logger := slog.New(tracing.WithTrace(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, logger, newHTTPExecutor)
 	stop()
@@ -69,6 +71,8 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 		return errors.New("尚未装配投递执行器，无法启用消费者")
 	}
 
+	provider := tracing.Init(ctx, cfg.tracing, "hooklane-worker", logger)
+	defer tracing.Shutdown(ctx, provider, logger)
 	pool, err := postgres.OpenPool(ctx, cfg.db)
 	if err != nil {
 		return err

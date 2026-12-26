@@ -20,7 +20,7 @@ type Querier interface {
 	CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOutboxParams) (int64, error)
 	// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
 	CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateNextOutboxesRow, error)
-	CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error)
+	CreateOutboxEvents(ctx context.Context, arg CreateOutboxEventsParams) (int64, error)
 	// 与 Relay 领取条件保持一致，包括过期且尚未重新领取的发布租约。空队列的等待时间为零。
 	DueBacklog(ctx context.Context) (DueBacklogRow, error)
 	// 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。

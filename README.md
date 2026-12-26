@@ -34,9 +34,9 @@ Relay [按组织轮转领取](docs/架构设计.md#组织轮转和队列背压)�
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
-后端使用 Go、Gin、pgx、sqlc 和 Asynq，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 部署 `web`、`server`、`worker`、`postgres`、`redis`、`prometheus` 和 `grafana`。Prometheus 每 15 秒采集 API 和 Worker 指标，Grafana 自动加载中文监控面板。
+后端使用 Go、Gin、pgx、sqlc 和 Asynq，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 部署 `web`、`server`、`worker`、`postgres`、`redis`、`prometheus`、`tempo` 和 `grafana`。Prometheus 每 15 秒采集指标，API 和 Worker 通过 OTLP gRPC 批量向 Tempo 发送链路。Grafana 自动配置两个数据源和中文监控面板。
 
-第一次使用监控时，建议先读[可观测性实现说明](docs/可观测性实现.md)。文档用一个订单事件串起接入、排队、重试和投递终态，并给出可直接执行的 PromQL 查询。
+第一次使用监控时，建议先读[可观测性实现说明](docs/可观测性实现.md)。文档用一个订单事件串起接入、排队、重试和投递终态，并给出可直接执行的 PromQL 查询和[双端点投递的实测瀑布图](docs/可观测性实现.md#读懂一次双端点投递)。
 
 ## 快速开始
 
@@ -76,6 +76,8 @@ try {
 
 API 与开启消费的 Worker 必须使用相同的 `ENDPOINT_ENCRYPTION_KEY`，采用标准 Base64 编码的独立 32 字节随机值。请单独备份，丢失后无法解密现有端点密钥。仅运行 Relay 或 Recovery 时 Worker 无需该配置。
 
+**已有卷升级到 Phase 7.2**。在运行新版 API 和 Worker 前，先按[升级说明](docs/本地开发.md#初始化或升级数据库)执行 `sql/schema/outbox_tracing.sql`。新增的两个字段允许为空，保留原数据。关闭追踪的部署也需要执行脚本。
+
 **2. 启动并验证。**
 
 从旧版 `api` 服务升级时，首次启动在下面的 `up` 命令中加上 `--remove-orphans`，移除同一 Compose 项目中已不再定义的容器，释放旧服务占用的端口。前端镜像也需要重建，以便 Nginx 使用 `server:8080`。
@@ -94,8 +96,9 @@ API 就绪检查应返回 `200`。Worker 启动后也会发布历史积压任务
 | [API 指标](http://127.0.0.1:8080/metrics) | 查看 API 计数和耗时。Worker 的指标端口仅在容器网络内使用 |
 | [Prometheus 抓取目标](http://127.0.0.1:9090/targets) | 确认 `server` 和 `worker` 的状态均为 `UP` |
 | [Grafana 投递监控](http://127.0.0.1:3001/d/hooklane) | 首次使用 `admin` 和本地 `.env` 中的 `GRAFANA_ADMIN_PASSWORD` 登录，无需手动导入面板 |
+| [Grafana Explore](http://127.0.0.1:3001/explore) | 选择 `Hooklane Tempo`，粘贴 Worker 日志里的 `trace_id`，或运行 TraceQL 查询 |
 
-监控入口仅供内网使用。反向代理对外提供业务接口时只转发 `/v1/`，不要公开 `/metrics`。从 Phase 6.4 升级无需更改数据库，补齐密码并重建服务后即可[验证采集和面板](docs/本地开发.md#验证-prometheus-和-grafana)。
+监控入口仅供内网使用。反向代理对外只转发 `/v1/`。Tempo 的 `4317` 和 `3200` 只监听容器网络。默认启用追踪，`OTEL_SAMPLE_RATIO=1.0`，可以设置 `OTEL_ENABLED=false` 关闭。参见[追踪配置与隔离演练](docs/本地开发.md#验证-opentelemetry-和-tempo)。
 
 ## 常用命令
 
@@ -145,7 +148,8 @@ API 就绪检查应返回 `200`。Worker 启动后也会发布历史积压任务
 | `internal/queue/inspection/` | 生产者与故障恢复共用的 Asynq Inspector 超时控制和任务内容核验 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
 | `internal/metrics/` | API 与 Worker 独立注册指标，记录请求、投递、延期和恢复情况 |
-| `monitoring/` | Prometheus 抓取配置、Grafana 数据源与中文 Dashboard |
+| `internal/tracing/` | 初始化 OpenTelemetry，传播 W3C 上下文，关联请求及任务日志 |
+| `monitoring/` | Prometheus 抓取配置、Tempo 本地存储、Grafana 数据源与中文 Dashboard |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |

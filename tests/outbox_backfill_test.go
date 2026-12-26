@@ -65,6 +65,21 @@ func TestOutboxSchedulingUpgrade(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("组织归属或历史发布记录不符 %v", err)
 	}
+	// 追踪升级不改变历史任务内容和执行状态，后续重复运行也不得抹去已保存的追踪上下文。
+	apply("outbox_tracing.sql")
+	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	if _, err := conn.Exec(ctx, `UPDATE outbox_events SET traceparent=$1, tracestate='vendor=sample' WHERE generation=2`, parent); err != nil {
+		t.Fatal(err)
+	}
+	apply("outbox_tracing.sql")
+	err = conn.QueryRow(ctx, `SELECT count(*)=4
+		AND count(*) FILTER (WHERE o.generation=1 AND traceparent IS NULL AND tracestate IS NULL
+		    AND (to_jsonb(o)-'organisation_id'-'traceparent'-'tracestate')=to_jsonb(s))=2
+		AND count(*) FILTER (WHERE o.generation=2 AND traceparent=$1 AND tracestate='vendor=sample')=2
+		FROM outbox_events o JOIN saved s ON s.delivery_id=o.delivery_id`, parent).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("重复升级追踪字段后历史任务或新上下文变化 %v", err)
+	}
 }
 
 // outboxBackfill 在独立命名空间重放升级脚本，验证历史投递的筛选、发布进度保留与调度代次约束。

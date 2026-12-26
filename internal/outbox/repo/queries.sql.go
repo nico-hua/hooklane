@@ -52,9 +52,11 @@ WITH RECURSIVE turns AS (
     WHERE o.id = t.id AND o.organisation_id = t.organisation_id
       AND ((o.status = 'ready' AND o.available_at <= statement_timestamp())
         OR (o.status = 'leased' AND o.locked_until <= statement_timestamp()))
-    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id
+    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id,
+              o.traceparent, o.tracestate
 )
-SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id
+SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id,
+       COALESCE(c.traceparent, '')::text AS trace_parent, COALESCE(c.tracestate, '')::text AS trace_state
 FROM claimed AS c JOIN turns AS t ON t.id = c.id
 ORDER BY t.seq
 `
@@ -72,6 +74,8 @@ type ClaimOutboxEventsRow struct {
 	LockToken       pgtype.UUID
 	PublishAttempts int32
 	OrganisationID  pgtype.UUID
+	TraceParent     string
+	TraceState      string
 }
 
 // 每步只锁下一个组织最早到期的一条任务，越过末尾再从头开始。
@@ -92,6 +96,8 @@ func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsPa
 			&i.LockToken,
 			&i.PublishAttempts,
 			&i.OrganisationID,
+			&i.TraceParent,
+			&i.TraceState,
 		); err != nil {
 			return nil, err
 		}
@@ -119,8 +125,9 @@ func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (i
 }
 
 const createDeferredOutbox = `-- name: CreateDeferredOutbox :execrows
-INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at)
-SELECT o.delivery_id, $1::int, o.organisation_id, clock_timestamp() + $2::interval
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at, traceparent, tracestate)
+SELECT o.delivery_id, $1::int, o.organisation_id, clock_timestamp() + $2::interval,
+       o.traceparent, o.tracestate
 FROM outbox_events AS o
 WHERE o.delivery_id = $3 AND o.generation = $1::int - 1
 `
@@ -141,18 +148,21 @@ func (q *Queries) CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOu
 }
 
 const createNextOutboxes = `-- name: CreateNextOutboxes :many
-INSERT INTO outbox_events (delivery_id, generation, organisation_id)
-SELECT d.id, d.generation, o.organisation_id
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, traceparent, tracestate)
+SELECT d.id, d.generation, o.organisation_id, o.traceparent, o.tracestate
 FROM event_deliveries AS d
 JOIN outbox_events AS o ON o.delivery_id = d.id AND o.generation = d.generation - 1
 WHERE d.id = ANY($1::uuid[]) AND d.status = 'pending'
-RETURNING id, delivery_id, generation
+RETURNING id, delivery_id, generation,
+          COALESCE(traceparent, '')::text AS trace_parent, COALESCE(tracestate, '')::text AS trace_state
 `
 
 type CreateNextOutboxesRow struct {
-	ID         pgtype.UUID
-	DeliveryID pgtype.UUID
-	Generation int32
+	ID          pgtype.UUID
+	DeliveryID  pgtype.UUID
+	Generation  int32
+	TraceParent string
+	TraceState  string
 }
 
 // 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
@@ -165,7 +175,13 @@ func (q *Queries) CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.U
 	var items []CreateNextOutboxesRow
 	for rows.Next() {
 		var i CreateNextOutboxesRow
-		if err := rows.Scan(&i.ID, &i.DeliveryID, &i.Generation); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliveryID,
+			&i.Generation,
+			&i.TraceParent,
+			&i.TraceState,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -177,16 +193,22 @@ func (q *Queries) CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.U
 }
 
 const createOutboxEvents = `-- name: CreateOutboxEvents :execrows
-INSERT INTO outbox_events (delivery_id, organisation_id)
-SELECT d.id, p.organisation_id
-FROM unnest($1::uuid[]) AS batch(id)
+INSERT INTO outbox_events (delivery_id, organisation_id, traceparent, tracestate)
+SELECT d.id, p.organisation_id, NULLIF($1::text, ''), NULLIF($2::text, '')
+FROM unnest($3::uuid[]) AS batch(id)
 JOIN event_deliveries AS d ON d.id = batch.id
 JOIN events AS e ON e.id = d.event_id
 JOIN projects AS p ON p.id = e.project_id
 `
 
-func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, createOutboxEvents, deliveryIds)
+type CreateOutboxEventsParams struct {
+	TraceParent string
+	TraceState  string
+	DeliveryIds []pgtype.UUID
+}
+
+func (q *Queries) CreateOutboxEvents(ctx context.Context, arg CreateOutboxEventsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createOutboxEvents, arg.TraceParent, arg.TraceState, arg.DeliveryIds)
 	if err != nil {
 		return 0, err
 	}
@@ -222,7 +244,8 @@ const listPendingPublications = `-- name: ListPendingPublications :many
 WITH bounds AS (
     SELECT COALESCE($4::timestamptz, statement_timestamp() - $5::interval)::timestamptz AS scan_cutoff
 )
-SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff
+SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff,
+       COALESCE(o.traceparent, '')::text AS trace_parent, COALESCE(o.tracestate, '')::text AS trace_state
 FROM outbox_events AS o
 JOIN event_deliveries AS d ON d.id = o.delivery_id AND d.generation = o.generation
 CROSS JOIN bounds
@@ -248,6 +271,8 @@ type ListPendingPublicationsRow struct {
 	PublishedAt     pgtype.Timestamptz
 	PublishAttempts int32
 	ScanCutoff      pgtype.Timestamptz
+	TraceParent     string
+	TraceState      string
 }
 
 // 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。
@@ -273,6 +298,8 @@ func (q *Queries) ListPendingPublications(ctx context.Context, arg ListPendingPu
 			&i.PublishedAt,
 			&i.PublishAttempts,
 			&i.ScanCutoff,
+			&i.TraceParent,
+			&i.TraceState,
 		); err != nil {
 			return nil, err
 		}

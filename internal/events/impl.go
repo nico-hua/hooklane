@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -22,6 +24,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/outbox"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 	subscriptionrepo "github.com/nico-hua/hooklane/internal/subscriptions/repo"
+	"github.com/nico-hua/hooklane/internal/tracing"
 )
 
 var (
@@ -137,8 +140,11 @@ func checkOwner(ctx context.Context, db repo.DBTX, sc scope) error {
 
 // create 在同一事务内锁定授权依据、幂等写入事件，并仅对新事件执行路由。
 func (s *Service) create(ctx context.Context, writer eventWriter, key string, body createInput) (Summary, bool, error) {
+	ctx, span := tracing.Start(ctx, "event.create")
+	defer span.End()
 	input, err := prepare(writer.ProjectID(), key, body)
 	if err != nil {
+		tracing.Fail(span, "invalid_input")
 		return Summary{}, false, err
 	}
 	var item Summary
@@ -149,11 +155,20 @@ func (s *Service) create(ctx context.Context, writer eventWriter, key string, bo
 			return err
 		}
 		q := repo.New(tx)
-		id, err := q.InsertEvent(ctx, input)
+		checkCtx, check := tracing.Start(ctx, "event.idempotency")
+		id, err := q.InsertEvent(checkCtx, input)
 		if errors.Is(err, pgx.ErrNoRows) {
-			item, err = replay(ctx, q, input)
+			item, err = replay(checkCtx, q, input)
+			if err != nil {
+				tracing.Fail(check, "replay_failed")
+			}
+			check.End()
 			return err
 		}
+		if err != nil {
+			tracing.Fail(check, "insert_failed")
+		}
+		check.End()
 		if err != nil {
 			// JSONB 不支持 NUL、超出 numeric 范围的数字或过深的嵌套。
 			var dbErr *pgconn.PgError
@@ -170,8 +185,10 @@ func (s *Service) create(ctx context.Context, writer eventWriter, key string, bo
 		return err
 	})
 	if err != nil {
+		tracing.Fail(span, "event_not_committed")
 		return Summary{}, false, err
 	}
+	span.SetAttributes(attribute.String("event_id", item.ID), attribute.Bool("duplicate", !created), attribute.Int64("matched_count", int64(item.MatchedCount)))
 	s.metrics.RecordEvent(created)
 	return item, created, nil
 }
@@ -192,9 +209,14 @@ func replay(ctx context.Context, q *repo.Queries, input repo.InsertEventParams) 
 
 // route 在同一事务内写入投递快照及对应的首代 Outbox 任务，零匹配也要回填路由时间。
 func route(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input repo.InsertEventParams) (Summary, error) {
-	matches, err := subscriptionrepo.New(tx).MatchSubscriptions(ctx, subscriptionrepo.MatchSubscriptionsParams{
+	matchCtx, matchSpan := tracing.Start(ctx, "subscription.match")
+	matches, err := subscriptionrepo.New(tx).MatchSubscriptions(matchCtx, subscriptionrepo.MatchSubscriptionsParams{
 		ProjectID: input.ProjectID, EventType: input.EventType,
 	})
+	if err != nil {
+		tracing.Fail(matchSpan, "match_failed")
+	}
+	matchSpan.End()
 	if err != nil {
 		return Summary{}, err
 	}
@@ -204,11 +226,24 @@ func route(ctx context.Context, tx pgx.Tx, id pgtype.UUID, input repo.InsertEven
 			EndpointID: match.EndpointID, SubscriptionID: match.SubscriptionID, TargetURL: match.TargetUrl, SigningSecretID: match.SigningSecretID,
 		}
 	}
-	deliveryIDs, err := eventdeliveries.CreateBatch(ctx, tx, id, targets)
+	deliveryCtx, deliverySpan := tracing.Start(ctx, "delivery.create")
+	deliveryIDs, err := eventdeliveries.CreateBatch(deliveryCtx, tx, id, targets)
+	if err != nil {
+		tracing.Fail(deliverySpan, "delivery_insert_failed")
+	}
+	deliverySpan.End()
 	if err != nil {
 		return Summary{}, err
 	}
-	if err := outbox.CreateBatch(ctx, tx, deliveryIDs); err != nil {
+	// 同批任务保存同一父 Span，后续发布和消费各自续接。
+	outboxCtx, outboxSpan := tracing.Start(ctx, "outbox.create")
+	outboxSpan.SetAttributes(attribute.String("event_id", id.String()), attribute.Int("delivery_count", len(deliveryIDs)))
+	err = outbox.CreateBatch(outboxCtx, tx, deliveryIDs)
+	if err != nil {
+		tracing.Fail(outboxSpan, "outbox_insert_failed")
+	}
+	outboxSpan.End()
+	if err != nil {
 		return Summary{}, err
 	}
 	row, err := repo.New(tx).CompleteRouting(ctx, repo.CompleteRoutingParams{

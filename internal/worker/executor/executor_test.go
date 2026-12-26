@@ -3,11 +3,17 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // TestOutcome 区分明确失败和已发送但无法确定结果的请求，保留错误分类与执行耗时。
@@ -47,4 +53,44 @@ func TestInsufficientBudget(t *testing.T) {
 	if err := new(Executor).Execute(ctx, eventdeliveries.Lease{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("未为结果回写预留时间，错误 %v", err)
 	}
+}
+
+type sensitiveSender struct{}
+
+// Send 模拟异常的外部服务，故意将敏感数据放在错误和响应中。
+func (sensitiveSender) Send(context.Context, dispatcher.Request) dispatcher.Result {
+	return dispatcher.Result{StatusCode: 503, ErrorKind: "private-error", Body: "private-response"}
+}
+
+// TestDispatchTracePrivacy 只允许已知的分类进入追踪，不采集地址、正文、密钥或底层错误原文。
+func TestDispatchTracePrivacy(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	defer otel.SetTracerProvider(previous)
+	executor := Executor{sender: sensitiveSender{}}
+	result := executor.dispatch(t.Context(), dispatcher.Request{
+		TargetURL: "https://private-target.example", Data: []byte("private-body"), SigningSecret: []byte("private-secret"),
+	})
+	if err := provider.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if result.HTTPStatusCode != 503 || result.Status != "failed" {
+		t.Fatal("追踪不应改变业务结果")
+	}
+	spans := recorder.Ended()
+	if len(spans) != 1 || spans[0].Name() != "http.dispatch" || spans[0].Status().Code != codes.Error {
+		t.Fatal("投递错误未被记录")
+	}
+	span := spans[0]
+	if strings.Contains(fmt.Sprint(span.Attributes(), span.Status(), span.Events()), "private-") {
+		t.Fatal("投递追踪包含敏感信息")
+	}
+	for _, attr := range span.Attributes() {
+		if attr.Key == "http.response.status_code" && attr.Value.AsInt64() == 503 {
+			return
+		}
+	}
+	t.Fatal("投递追踪缺少实际 HTTP 状态码")
 }

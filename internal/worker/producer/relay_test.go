@@ -3,9 +3,17 @@ package producer
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nico-hua/hooklane/internal/outbox/repo"
+	"github.com/nico-hua/hooklane/internal/queue"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // TestRelayConfig 检查生效的调度上限及发布和回写之间的时间预算。
@@ -63,6 +71,61 @@ func TestFailureReason(t *testing.T) {
 	} {
 		if got := failureReason(err); got != want {
 			t.Errorf("错误分类应为 %q，得到 %q", want, got)
+		}
+	}
+}
+
+// TestConcurrentPublishTraces 验证并行发布的任务各自继承原始 Trace，恢复上下文后仍能响应 Worker 取消。
+func TestConcurrentPublishTraces(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	defer otel.SetTracerProvider(previous)
+	// 注册表只在本测试生效，退出前回收所有资源。
+	defer func() {
+		if err := provider.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	client := NewClient(queue.Config{Addr: "127.0.0.1:0"}, time.Second)
+	relay := Relay{cfg: Config{PublishTimeout: time.Second}, publisher: client, logger: slog.New(slog.DiscardHandler)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	parents := map[string]string{
+		"11111111111111111111111111111111": "aaaaaaaaaaaaaaaa",
+		"22222222222222222222222222222222": "bbbbbbbbbbbbbbbb",
+	}
+	var wg sync.WaitGroup
+	for id, parent := range parents {
+		row := repo.ClaimOutboxEventsRow{TraceParent: "00-" + id + "-" + parent + "-01", Generation: 1}
+		// 提前取消可在不连接队列和数据库的情况下验证两个并行发布上下文。
+		wg.Go(func() {
+			if err := relay.publish(ctx, row); !errors.Is(err, context.Canceled) {
+				t.Errorf("未保留发布取消信号：%v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	publish, enqueue := map[string]string{}, map[string]string{}
+	for _, span := range recorder.Ended() {
+		id := span.SpanContext().TraceID().String()
+		switch span.Name() {
+		case "outbox.publish":
+			if span.Parent().SpanID().String() != parents[id] {
+				t.Fatal("发布任务继承了错误的父节点")
+			}
+			publish[id] = span.SpanContext().SpanID().String()
+		case "asynq.enqueue":
+			enqueue[id] = span.Parent().SpanID().String()
+		}
+	}
+	for id := range parents {
+		if publish[id] == "" || publish[id] != enqueue[id] {
+			t.Fatalf("Trace %s 的发布和入队未正确关联", id)
 		}
 	}
 }

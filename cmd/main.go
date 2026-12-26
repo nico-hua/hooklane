@@ -28,12 +28,14 @@ import (
 	"github.com/nico-hua/hooklane/internal/organisations"
 	"github.com/nico-hua/hooklane/internal/projects"
 	"github.com/nico-hua/hooklane/internal/subscriptions"
+	"github.com/nico-hua/hooklane/internal/tracing"
 	"github.com/nico-hua/hooklane/internal/users"
 )
 
 // main 接收退出信号并在资源释放后报告进程退出状态。
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	logger := slog.New(tracing.WithTrace(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, logger)
 	stop()
@@ -49,6 +51,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	provider := tracing.Init(ctx, cfg.tracing, "hooklane-api", logger)
+	defer tracing.Shutdown(ctx, provider, logger)
 	pool, err := postgres.OpenPool(ctx, cfg.db)
 	if err != nil {
 		return err

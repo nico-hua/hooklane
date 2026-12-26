@@ -15,6 +15,7 @@ import (
 type Rescheduled struct {
 	DeliveryID, PreviousOutboxID, OutboxID pgtype.UUID
 	Generation                             int32
+	TraceParent, TraceState                string
 }
 
 // RecoverExpired 在同一短事务内按批次关闭过期调度、回收执行权并生成下一代任务。
@@ -73,6 +74,7 @@ func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled,
 			result[i] = Rescheduled{
 				DeliveryID: row.DeliveryID, PreviousOutboxID: previous[row.DeliveryID],
 				OutboxID: row.ID, Generation: row.Generation,
+				TraceParent: row.TraceParent, TraceState: row.TraceState,
 			}
 		}
 		return nil

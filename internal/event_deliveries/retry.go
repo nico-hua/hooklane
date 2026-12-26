@@ -14,6 +14,9 @@ import (
 	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // RetryPolicy 只控制已完成的业务尝试是否再次排期，不改变队列重试和租约恢复。
@@ -81,7 +84,9 @@ func (s *Service) ScheduleRetries(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 500 {
 		return 0, errors.New("重试调度批量必须在 1 到 500 之间")
 	}
+	started := time.Now()
 	var due []repo.LockDueRetriesRow
+	var created []outboxrepo.CreateNextOutboxesRow
 	// 多个实例跳过彼此持有的锁，任何一条投递未完成换代时回滚整个批次。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := repo.New(tx)
@@ -103,7 +108,7 @@ func (s *Service) ScheduleRetries(ctx context.Context, limit int) (int, error) {
 		if n != int64(len(due)) {
 			return fmt.Errorf("期望推进 %d 条重试投递，实际推进 %d 条", len(due), n)
 		}
-		created, err := outboxrepo.New(tx).CreateNextOutboxes(ctx, params.DeliveryIds)
+		created, err = outboxrepo.New(tx).CreateNextOutboxes(ctx, params.DeliveryIds)
 		if err != nil {
 			return err
 		}
@@ -115,9 +120,20 @@ func (s *Service) ScheduleRetries(ctx context.Context, limit int) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("调度到期投递: %w", err)
 	}
+	// 同一批可能包含不同事件。RETURNING 不保证顺序，按投递 ID 配对，所有 Span 共用事务耗时。
+	committed := time.Now()
+	retries := make(map[pgtype.UUID]int32, len(due))
 	for _, row := range due {
-		s.logger.InfoContext(ctx, "投递重试已生成新调度", "delivery_id", row.ID.String(),
-			"generation", row.Generation+1, "retry_count", row.RetryCount)
+		retries[row.ID] = row.RetryCount
+	}
+	for _, row := range created {
+		parent := tracing.Restore(ctx, row.TraceParent, row.TraceState)
+		retryCtx, span := tracing.Start(parent, "delivery.retry", trace.WithTimestamp(started))
+		span.SetAttributes(attribute.String("delivery_id", row.DeliveryID.String()), attribute.Int("generation", int(row.Generation)),
+			attribute.Int("retry_count", int(retries[row.DeliveryID])))
+		s.logger.InfoContext(retryCtx, "投递重试已生成新调度", "delivery_id", row.DeliveryID.String(),
+			"generation", row.Generation, "retry_count", retries[row.DeliveryID])
+		span.End(trace.WithTimestamp(committed))
 	}
 	return len(due), nil
 }

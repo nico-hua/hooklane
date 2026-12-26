@@ -9,9 +9,11 @@ import (
 	"github.com/nico-hua/hooklane/internal/common/envconfig"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/tracing"
 )
 
 type config struct {
+	tracing    tracing.Config
 	httpAddr   string
 	redis      queue.Config
 	db         postgres.Config
@@ -21,6 +23,10 @@ type config struct {
 
 // loadConfig 读取数据库配置、JWT 签名密钥和监听地址，并验证独立的端点加密主密钥。
 func loadConfig() (config, error) {
+	traceCfg, err := tracing.LoadConfig()
+	if err != nil {
+		return config{}, err
+	}
 	db, err := envconfig.Postgres()
 	if err != nil {
 		return config{}, err
@@ -42,6 +48,7 @@ func loadConfig() (config, error) {
 		return config{}, err
 	}
 	return config{
+		tracing:    traceCfg,
 		secrets:    secrets,
 		redis:      redis,
 		signingKey: key,

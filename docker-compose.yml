@@ -7,6 +7,11 @@ x-postgres-client: &postgres-client
   POSTGRES_USER: ${POSTGRES_USER:-hooklane}
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
 
+x-tracing: &tracing
+  OTEL_ENABLED: ${OTEL_ENABLED:-true}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-tempo:4317}
+  OTEL_SAMPLE_RATIO: ${OTEL_SAMPLE_RATIO:-1.0}
+
 services:
   web:
     build: ./web
@@ -21,7 +26,7 @@ services:
   server:
     build: .
     environment:
-      <<: *postgres-client
+      <<: [*postgres-client, *tracing]
       HTTP_ADDR: "0.0.0.0:8080"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
@@ -44,7 +49,7 @@ services:
       - postgres
       - redis
     environment:
-      <<: *postgres-client
+      <<: [*postgres-client, *tracing]
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
@@ -79,6 +84,16 @@ services:
       DELIVERY_RECOVERY_INTERVAL: ${DELIVERY_RECOVERY_INTERVAL:-10s}
       DELIVERY_RECOVERY_BATCH_SIZE: ${DELIVERY_RECOVERY_BATCH_SIZE:-50}
       DELIVERY_PENDING_TIMEOUT: ${DELIVERY_PENDING_TIMEOUT:-5m}
+
+  tempo:
+    image: grafana/tempo:2.9.0
+    command: ["-config.file=/etc/tempo.yml"]
+    expose:
+      - "4317"
+      - "3200"
+    volumes:
+      - ./monitoring/tempo/tempo.yml:/etc/tempo.yml:ro
+      - tempo_data:/var/tempo
 
   prometheus:
     image: prom/prometheus:v3.5.1
@@ -149,6 +164,7 @@ services:
       - ./sql/schema/endpoint_circuit_breaker.sql:/docker-entrypoint-initdb.d/150-endpoint_circuit_breaker.sql:ro
       - ./sql/schema/endpoint_concurrency.sql:/docker-entrypoint-initdb.d/160-endpoint_concurrency.sql:ro
       - ./sql/schema/outbox_scheduling.sql:/docker-entrypoint-initdb.d/170-outbox_scheduling.sql:ro
+      - ./sql/schema/outbox_tracing.sql:/docker-entrypoint-initdb.d/180-outbox_tracing.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
@@ -185,3 +201,4 @@ volumes:
   redis_data:
   prometheus_data:
   grafana_data:
+  tempo_data:

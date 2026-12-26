@@ -14,6 +14,9 @@ import (
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // WriteReserve 从任务的剩余时间中为结果事务留出的最少时间。
@@ -54,7 +57,10 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 	var permit circuitbreaker.Permit
 	if lease.CircuitBreakerEnabled {
 		var err error
-		permit, err = e.breaker.Allow(work, endpoint)
+		checkCtx, check := tracing.Start(work, "circuitbreaker.check")
+		permit, err = e.breaker.Allow(checkCtx, endpoint)
+		check.SetAttributes(attribute.Bool("probe", permit.Probe()))
+		endCheck(check, permit.Allowed(), err)
 		if err != nil {
 			return e.deliveries.DeferDelivery(ctx, lease, 0, eventdeliveries.BreakerUnavailable)
 		}
@@ -90,10 +96,21 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 	return nil
 }
 
+// endCheck 区分正常的保护策略拒绝和无法取得检查结果的基础设施故障。
+func endCheck(span trace.Span, allowed bool, err error) {
+	span.SetAttributes(attribute.Bool("allowed", allowed))
+	if err != nil && !errors.Is(err, concurrency.ErrOrganisationFull) && !errors.Is(err, concurrency.ErrEndpointFull) {
+		tracing.Fail(span, "check_unavailable")
+	}
+	span.End()
+}
+
 // deliver 在并发许可内执行限流、发送和结果事务。work 提前截止，为 ctx 下的回写留出时间。
 // 仅将成功提交的外部请求结果交回熔断器，延期和失效租约均返回空结果。
 func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Lease) (deliveryattempts.Result, error) {
-	slot, err := e.slots.Acquire(work, lease.OrganisationID, lease.Delivery.EndpointID, lease.MaxConcurrency)
+	acquireCtx, acquire := tracing.Start(work, "concurrency.acquire")
+	slot, err := e.slots.Acquire(acquireCtx, lease.OrganisationID, lease.Delivery.EndpointID, lease.MaxConcurrency)
+	endCheck(acquire, err == nil, err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return deliveryattempts.Result{}, ctx.Err()
@@ -116,7 +133,9 @@ func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Leas
 	}()
 	endpoint := lease.Delivery.EndpointID
 	if lease.RateLimit != 0 || lease.RateLimitBurst != 0 {
-		allowed, wait, err := e.limiter.Allow(work, endpoint, lease.RateLimit, lease.RateLimitBurst)
+		checkCtx, check := tracing.Start(work, "ratelimit.check")
+		allowed, wait, err := e.limiter.Allow(checkCtx, endpoint, lease.RateLimit, lease.RateLimitBurst)
+		endCheck(check, allowed, err)
 		if err != nil {
 			return deliveryattempts.Result{}, e.deliveries.DeferDelivery(ctx, lease, 0, eventdeliveries.LimiterUnavailable)
 		}
@@ -124,7 +143,14 @@ func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Leas
 			return deliveryattempts.Result{}, e.deliveries.DeferDelivery(ctx, lease, wait, eventdeliveries.RateLimited)
 		}
 	}
-	item, started, err := e.deliveries.StartExecution(work, lease)
+	startCtx, start := tracing.Start(work, "delivery.start")
+	item, started, err := e.deliveries.StartExecution(startCtx, lease)
+	if err != nil {
+		tracing.Fail(start, "start_failed")
+	} else if started {
+		start.SetAttributes(attribute.Int("attempt_number", int(item.AttemptNumber)))
+	}
+	start.End()
 	if err != nil || !started {
 		return deliveryattempts.Result{}, err
 	}
@@ -136,14 +162,15 @@ func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Leas
 		secret, err = e.secrets.Decrypt(item.Secret)
 		if err != nil {
 			// 绑定的密钥无法认证属于确定性失败，不发送无签名请求，也不交给故障恢复循环。
-			_, err = e.deliveries.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
+			tracing.Fail(trace.SpanFromContext(ctx), "signing_secret_unavailable")
+			_, err = e.finish(ctx, lease, item, deliveryattempts.Result{
 				Status: "failed", ErrorMessage: "signing_secret_unavailable",
 			})
 			return deliveryattempts.Result{}, err
 		}
 		defer clear(secret)
 	}
-	response := e.sender.Send(work, dispatcher.Request{
+	result := e.dispatch(work, dispatcher.Request{
 		SigningSecret: secret,
 		DeliveryID:    lease.Delivery.ID, TargetURL: item.TargetURL,
 		EventID: item.EventID, EventType: item.EventType, CreatedAt: item.CreatedAt, Data: item.Data,
@@ -152,12 +179,44 @@ func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Leas
 	if err := ctx.Err(); err != nil {
 		return deliveryattempts.Result{}, err
 	}
-	result := outcome(response)
-	saved, err := e.deliveries.FinishExecution(ctx, lease, item.AttemptID, result)
+	saved, err := e.finish(ctx, lease, item, result)
 	if err != nil || !saved {
 		return deliveryattempts.Result{}, err
 	}
 	return result, nil
+}
+
+// dispatch 追踪一次 HTTP 投递，仅记录数值状态码和已知错误类别，不把内部追踪头传给外部端点。
+func (e *Executor) dispatch(ctx context.Context, request dispatcher.Request) deliveryattempts.Result {
+	ctx, span := tracing.Start(ctx, "http.dispatch", trace.WithSpanKind(trace.SpanKindClient))
+	defer span.End()
+	result := outcome(e.sender.Send(ctx, request))
+	if result.HTTPStatusCode != 0 {
+		span.SetAttributes(attribute.Int("http.response.status_code", result.HTTPStatusCode))
+	}
+	if result.Status != "succeeded" {
+		switch result.ErrorMessage {
+		case "http_status", "invalid_response", "invalid_event", "blocked_target", "signing_secret_unavailable",
+			"timeout", "connection_failed", "connection_lost", "canceled":
+			tracing.Fail(span, result.ErrorMessage)
+		default:
+			tracing.Fail(span, "dispatch_failed")
+		}
+	}
+	return result
+}
+
+// finish 分开记录尝试结果与回写是否成功，HTTP 失败本身不会让已经提交的事务报错。
+func (e *Executor) finish(ctx context.Context, lease eventdeliveries.Lease, item eventdeliveries.Execution, result deliveryattempts.Result) (bool, error) {
+	ctx, span := tracing.Start(ctx, "delivery.finish", trace.WithAttributes(
+		attribute.String("result", result.Status), attribute.Int("attempt_number", int(item.AttemptNumber))))
+	defer span.End()
+	saved, err := e.deliveries.FinishExecution(ctx, lease, item.AttemptID, result)
+	span.SetAttributes(attribute.Bool("saved", saved))
+	if err != nil {
+		tracing.Fail(span, "finish_failed")
+	}
+	return saved, err
 }
 
 // outcome 只将确定的 2xx 记为成功，发出请求后丢失响应时不能断言对方未处理。

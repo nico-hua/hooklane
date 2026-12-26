@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
 	outboxrepo "github.com/nico-hua/hooklane/internal/outbox/repo"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // DeferReason 区分端点策略拒绝与无法确认是否应当放行的基础设施异常。
@@ -57,6 +59,10 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 		return errors.New("未知的延期原因")
 	}
 	delay := max(wait, 100*time.Millisecond) + rand.N(jitter)
+	ctx, span := tracing.Start(ctx, "delivery.defer")
+	defer span.End()
+	span.SetAttributes(attribute.String("delivery_id", lease.Delivery.ID), attribute.String("reason", string(reason)),
+		attribute.Int("generation", int(lease.Generation)))
 	// 先锁投递再锁同代 Outbox。整个事务内不访问 Redis，也不创建尝试记录。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		locked, err := lockExecution(ctx, tx, lease)
@@ -97,11 +103,14 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 		return nil
 	})
 	if errors.Is(err, errLeaseLost) {
+		span.SetAttributes(attribute.Bool("lease_lost", true))
 		return nil
 	}
 	if err != nil {
+		tracing.Fail(span, "defer_failed")
 		return fmt.Errorf("推迟端点投递: %w", err)
 	}
+	span.SetAttributes(attribute.Int("next_generation", int(lease.Generation+1)))
 	s.metrics.DeferDelivery(string(reason))
 	s.logger.InfoContext(ctx, "端点投递已推迟", "reason", reason, "organisation_id", lease.OrganisationID, "endpoint_id", lease.Delivery.EndpointID,
 		"delivery_id", lease.Delivery.ID, "generation", lease.Generation, "next_generation", lease.Generation+1, "delay", delay)

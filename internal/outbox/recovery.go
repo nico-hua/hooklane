@@ -14,10 +14,11 @@ import (
 
 // Publication 是检查队列前的发布快照。保留版本和扫描截止时间，供回写复核及下次翻页使用。
 type Publication struct {
-	ID, DeliveryID      pgtype.UUID
-	Generation          int32
-	publishedAt, cutoff pgtype.Timestamptz
-	attempts            int32
+	ID, DeliveryID          pgtype.UUID
+	Generation              int32
+	TraceParent, TraceState string
+	publishedAt, cutoff     pgtype.Timestamptz
+	attempts                int32
 }
 
 // ListPendingPublications 按发布时间和 ID 从上一条快照之后读取一批，零值表示开始新一轮扫描。
@@ -34,6 +35,7 @@ func ListPendingPublications(ctx context.Context, pool *pgxpool.Pool, after Publ
 	for i, row := range rows {
 		items[i] = Publication{
 			ID: row.ID, DeliveryID: row.DeliveryID, Generation: row.Generation,
+			TraceParent: row.TraceParent, TraceState: row.TraceState,
 			publishedAt: row.PublishedAt, cutoff: row.ScanCutoff, attempts: row.PublishAttempts,
 		}
 	}

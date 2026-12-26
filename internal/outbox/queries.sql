@@ -11,8 +11,8 @@ FROM (
 ) AS due;
 
 -- name: CreateOutboxEvents :execrows
-INSERT INTO outbox_events (delivery_id, organisation_id)
-SELECT d.id, p.organisation_id
+INSERT INTO outbox_events (delivery_id, organisation_id, traceparent, tracestate)
+SELECT d.id, p.organisation_id, NULLIF(sqlc.arg(trace_parent)::text, ''), NULLIF(sqlc.arg(trace_state)::text, '')
 FROM unnest(sqlc.arg(delivery_ids)::uuid[]) AS batch(id)
 JOIN event_deliveries AS d ON d.id = batch.id
 JOIN events AS e ON e.id = d.event_id
@@ -61,9 +61,11 @@ WITH RECURSIVE turns AS (
     WHERE o.id = t.id AND o.organisation_id = t.organisation_id
       AND ((o.status = 'ready' AND o.available_at <= statement_timestamp())
         OR (o.status = 'leased' AND o.locked_until <= statement_timestamp()))
-    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id
+    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id,
+              o.traceparent, o.tracestate
 )
-SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id
+SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id,
+       COALESCE(c.traceparent, '')::text AS trace_parent, COALESCE(c.tracestate, '')::text AS trace_state
 FROM claimed AS c JOIN turns AS t ON t.id = c.id
 ORDER BY t.seq;
 
@@ -98,7 +100,8 @@ WHERE o.id = owned.id AND owned.locked_until > clock_timestamp();
 WITH bounds AS (
     SELECT COALESCE(sqlc.narg(cutoff)::timestamptz, statement_timestamp() - sqlc.arg(pending_timeout)::interval)::timestamptz AS scan_cutoff
 )
-SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff
+SELECT o.id, o.delivery_id, o.generation, o.published_at, o.publish_attempts, bounds.scan_cutoff,
+       COALESCE(o.traceparent, '')::text AS trace_parent, COALESCE(o.tracestate, '')::text AS trace_state
 FROM outbox_events AS o
 JOIN event_deliveries AS d ON d.id = o.delivery_id AND d.generation = o.generation
 CROSS JOIN bounds
@@ -132,16 +135,18 @@ WHERE id = ANY(sqlc.arg(outbox_ids)::uuid[]) AND status IN ('ready', 'leased', '
 
 -- name: CreateDeferredOutbox :execrows
 -- 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
-INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at)
-SELECT o.delivery_id, sqlc.arg(generation)::int, o.organisation_id, clock_timestamp() + sqlc.arg(delay)::interval
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at, traceparent, tracestate)
+SELECT o.delivery_id, sqlc.arg(generation)::int, o.organisation_id, clock_timestamp() + sqlc.arg(delay)::interval,
+       o.traceparent, o.tracestate
 FROM outbox_events AS o
 WHERE o.delivery_id = sqlc.arg(delivery_id) AND o.generation = sqlc.arg(generation)::int - 1;
 
 -- name: CreateNextOutboxes :many
 -- 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
-INSERT INTO outbox_events (delivery_id, generation, organisation_id)
-SELECT d.id, d.generation, o.organisation_id
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, traceparent, tracestate)
+SELECT d.id, d.generation, o.organisation_id, o.traceparent, o.tracestate
 FROM event_deliveries AS d
 JOIN outbox_events AS o ON o.delivery_id = d.id AND o.generation = d.generation - 1
 WHERE d.id = ANY(sqlc.arg(delivery_ids)::uuid[]) AND d.status = 'pending'
-RETURNING id, delivery_id, generation;
+RETURNING id, delivery_id, generation,
+          COALESCE(traceparent, '')::text AS trace_parent, COALESCE(tracestate, '')::text AS trace_state;

@@ -14,6 +14,9 @@ import (
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Executor 接收已提交的执行租约，须响应上下文取消，并在后续回写时校验代次和令牌。
@@ -95,41 +98,61 @@ func parseTask(task *asynq.Task, taskID string) (pgtype.UUID, pgtype.UUID, int32
 
 // ProcessTask 先核实 PostgreSQL 中的执行权，再将已提交的租约交给执行器。领取后的失败不能直接重做投递。
 func (h *Handler) ProcessTask(ctx context.Context, task *asynq.Task) error {
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
 	id, _ := asynq.GetTaskID(ctx)
 	outboxID, deliveryID, generation, err := parseTask(task, id)
 	if err != nil {
-		h.logger.Warn("拒绝非法投递消息")
+		h.logger.WarnContext(ctx, "拒绝非法投递消息")
 		return err
 	}
 	log := h.logger.With("outbox_id", id, "delivery_id", deliveryID.String(), "generation", generation)
+	claimStart := time.Now()
 	lease, result, err := h.deliveries.Claim(ctx, outboxID, deliveryID, generation, h.lease)
+	claimEnd := time.Now()
+	// 领取提交后才拿到可信的父上下文。按实测时间补记领取区间，避免追踪引入额外的数据库查询。
+	ctx = tracing.Restore(ctx, lease.TraceParent, lease.TraceState)
+	ctx, process := tracing.Start(ctx, "delivery.process", trace.WithTimestamp(started), trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(attribute.String("outbox_id", id), attribute.String("delivery_id", deliveryID.String()), attribute.Int("generation", int(generation))))
+	defer process.End()
+	_, claim := tracing.Start(ctx, "delivery.claim", trace.WithTimestamp(claimStart))
 	if err != nil {
-		log.Warn("投递领取事务失败")
+		tracing.Fail(claim, "claim_failed")
+	} else {
+		claim.SetAttributes(attribute.String("result", string(result)))
+	}
+	claim.End(trace.WithTimestamp(claimEnd))
+	if err != nil {
+		tracing.Fail(process, "claim_failed")
+		log.WarnContext(ctx, "投递领取事务失败")
 		return errors.New("投递领取事务失败")
 	}
 	switch result {
 	case eventdeliveries.Claimed:
+		process.SetAttributes(attribute.String("event_id", lease.Delivery.EventID), attribute.String("endpoint_id", lease.Delivery.EndpointID))
 		// 只有取得有效租约才占用执行计数，提前退出或异常也要归还。
 		h.metrics.StartTask()
 		defer h.metrics.EndTask()
 		if ctx.Err() != nil || h.executor.Execute(ctx, lease) != nil {
-			log.Error("投递执行未完成，保留租约等待恢复")
+			tracing.Fail(process, "execution_interrupted")
+			log.ErrorContext(ctx, "投递执行未完成，保留租约等待恢复")
 			return fmt.Errorf("执行中断，等待恢复: %w", asynq.SkipRetry)
 		}
 		return nil
 	case eventdeliveries.Duplicate, eventdeliveries.Stale, eventdeliveries.Closed:
-		log.Info("忽略重复或已失效的投递任务", "result", result)
+		log.InfoContext(ctx, "忽略重复或已失效的投递任务", "result", result)
 		return nil
 	case eventdeliveries.NotReady:
-		log.Info("投递暂时不可领取，等待队列重试")
+		log.InfoContext(ctx, "投递暂时不可领取，等待队列重试")
 		return errors.New("投递暂时不可领取")
 	case eventdeliveries.RecoveryRequired:
-		log.Warn("执行租约已过期，等待恢复")
+		tracing.Fail(process, "lease_expired")
+		log.WarnContext(ctx, "执行租约已过期，等待恢复")
 		return fmt.Errorf("投递等待恢复: %w", asynq.SkipRetry)
 	default:
-		log.Warn("拒绝与数据库不符的投递任务", "result", result)
+		tracing.Fail(process, "invalid_task")
+		log.WarnContext(ctx, "拒绝与数据库不符的投递任务", "result", result)
 		return fmt.Errorf("投递关联或代次无效: %w", asynq.SkipRetry)
 	}
 }

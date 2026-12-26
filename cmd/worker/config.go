@@ -12,6 +12,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/queue"
+	"github.com/nico-hua/hooklane/internal/tracing"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
@@ -20,6 +21,7 @@ import (
 )
 
 type config struct {
+	tracing          tracing.Config
 	metricsAddr      string
 	secrets          *endpointsecrets.Service
 	db               postgres.Config
@@ -42,6 +44,10 @@ type config struct {
 
 // loadConfig 读取 Worker 的数据库、队列和调度参数，启动时不依赖 Redis 在线或 API 签名密钥。
 func loadConfig() (config, error) {
+	traceCfg, err := tracing.LoadConfig()
+	if err != nil {
+		return config{}, err
+	}
 	db, err := envconfig.Postgres()
 	if err != nil {
 		return config{}, err
@@ -141,6 +147,7 @@ func loadConfig() (config, error) {
 		}
 	}
 	return config{
+		tracing:          traceCfg,
 		metricsAddr:      envconfig.Or("WORKER_METRICS_ADDR", "127.0.0.1:9091"),
 		secrets:          secrets,
 		db:               db,

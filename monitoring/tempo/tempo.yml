@@ -1,0 +1,25 @@
+# 单节点本地存储，容器内仅接收 OTLP gRPC，供 Grafana 通过 HTTP 查询。
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+compactor:
+  compaction:
+    block_retention: 48h
+
+usage_report:
+  reporting_enabled: false
