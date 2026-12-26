@@ -62,6 +62,18 @@ func TestRunRequiresComponent(t *testing.T) {
 	}
 }
 
+// TestRunCleanupOnly 验证仅启用清理也能装配进程，无需投递执行器或 Redis 连接。
+func TestRunCleanupOnly(t *testing.T) {
+	workerEnv(t)
+	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
+	t.Setenv("OUTBOX_CLEANUP_ENABLED", "true")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, slog.New(slog.DiscardHandler), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRunRecoveryOnly 验证仅开启故障恢复时不需要执行器，启动阶段收到退出信号也能正常释放资源。
 func TestRunRecoveryOnly(t *testing.T) {
 	workerEnv(t)

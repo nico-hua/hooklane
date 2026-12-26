@@ -38,6 +38,11 @@ func TestWorkerMetrics(t *testing.T) {
 	m.Recover("processing")
 	m.CircuitOpened()
 	m.Publish(false)
+	// 试运行只记录耗时，下一轮已提交两批后失败，删除数保留且失败只计一轮。
+	m.CleanupFinished(250*time.Millisecond, false)
+	m.CleanupDeleted(7)
+	m.CleanupDeleted(3)
+	m.CleanupFinished(1250*time.Millisecond, true)
 	// 使用抓取格式同时验证标签、单位和注册名称。
 	check := func(w *Worker, lines ...string) {
 		t.Helper()
@@ -58,6 +63,10 @@ func TestWorkerMetrics(t *testing.T) {
 		`delivery_deferred_total{reason="rate_limited"} 24`, `delivery_attempts_total{result="failed"} 24`,
 		`delivery_attempts_total{result="unknown"} 1`, `deliveries_total{result="succeeded"} 24`,
 		`deliveries_total{result="dead_letter"} 1`, "delivery_first_attempt_delay_seconds_count 24",
-		"delivery_first_attempt_delay_seconds_sum 48", "delivery_duration_seconds_count 48")
-	check(other, "worker_active 0", "backpressure_total 0", "retries_total 0", "delivery_duration_seconds_count 0")
+		"delivery_first_attempt_delay_seconds_sum 48", "delivery_duration_seconds_count 48",
+		"outbox_cleanup_deleted_total 10", "outbox_cleanup_errors_total 1",
+		"outbox_cleanup_duration_seconds_count 2", "outbox_cleanup_duration_seconds_sum 1.5",
+		`outbox_cleanup_duration_seconds_bucket{le="1"} 1`)
+	check(other, "worker_active 0", "backpressure_total 0", "retries_total 0", "delivery_duration_seconds_count 0",
+		"outbox_cleanup_deleted_total 0", "outbox_cleanup_errors_total 0", "outbox_cleanup_duration_seconds_count 0")
 }

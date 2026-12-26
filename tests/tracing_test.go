@@ -211,6 +211,8 @@ func TestTraceGenerations(t *testing.T) {
 	if !strings.HasPrefix(parent, "00-"+traceID+"-") || first.TraceState != state {
 		t.Fatal("首次领取没有继承上游 Trace 和 Tracestate")
 	}
+	// 待重试投递仍需从已关闭的首代任务继承追踪引用。
+	c.cleanupClosedGenerations(ctx, t, first.Delivery.ID, 1, 0)
 	// 仅提前临时库中的到期时间，实际执行锁定、换代和发布。
 	if _, err := c.pool.Exec(ctx, "UPDATE event_deliveries SET next_retry_at=clock_timestamp() WHERE status='retry_scheduled'"); err != nil {
 		t.Fatal(err)
@@ -255,6 +257,8 @@ func TestTraceGenerations(t *testing.T) {
 	if saved, err := service.FinishExecution(ctx, fourth, item.AttemptID, deliveryattempts.Result{Status: "failed", HTTPStatusCode: 400, ErrorMessage: "http_status"}); err != nil || !saved {
 		t.Fatalf("终态更新失败 %v", err)
 	}
+	// 死信的四代任务都应保留，手动重放仍能关联原链路。
+	c.cleanupClosedGenerations(ctx, t, first.Delivery.ID, 4, 0)
 	expectOrgStatus(t, c.call(ctx, "POST", c.base+"/deliveries/"+first.Delivery.ID+"/replay", c.owner.token, `{"generation":4}`), 202, "")
 	if n, err := c.relay.RunOnce(ctx); err != nil || n != 1 {
 		t.Fatalf("发布重放任务失败 %d %v", n, err)

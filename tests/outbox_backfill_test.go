@@ -72,6 +72,14 @@ func TestOutboxSchedulingUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	apply("outbox_tracing.sql")
+	// 升级历史卷只增加可重复创建的索引，不隐式删除或改写数据。
+	apply("outbox_cleanup.sql")
+	apply("outbox_cleanup.sql")
+	err = conn.QueryRow(ctx, `SELECT indisvalid FROM pg_index
+		WHERE indexrelid='old_relay.outbox_events_closed_idx'::regclass`).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("清理索引未生效 %v", err)
+	}
 	err = conn.QueryRow(ctx, `SELECT count(*)=4
 		AND count(*) FILTER (WHERE o.generation=1 AND traceparent IS NULL AND tracestate IS NULL
 		    AND (to_jsonb(o)-'organisation_id'-'traceparent'-'tracestate')=to_jsonb(s))=2

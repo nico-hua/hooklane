@@ -1,3 +1,34 @@
+-- name: OutboxCleanupCutoff :one
+-- 每轮只读取一次数据库时钟，后续批次沿用该截止时间。
+SELECT (statement_timestamp() - sqlc.arg(retention)::interval)::timestamptz AS cutoff;
+
+-- name: CountExpiredOutboxes :one
+SELECT count(*)
+FROM outbox_events AS o
+JOIN event_deliveries AS d ON d.id = o.delivery_id
+WHERE o.status = 'closed' AND d.status = 'succeeded'
+  AND o.updated_at < sqlc.arg(cutoff)::timestamptz
+  AND d.updated_at < sqlc.arg(cutoff)::timestamptz
+  AND o.generation <= d.generation;
+
+-- name: DeleteExpiredOutboxes :execrows
+-- succeeded 是不可重放的终态。只锁本批 Outbox，不与投递、重试和恢复流程反向争用投递锁。
+WITH expired AS (
+    SELECT o.id
+    FROM outbox_events AS o
+    JOIN event_deliveries AS d ON d.id = o.delivery_id
+    WHERE o.status = 'closed' AND d.status = 'succeeded'
+      AND o.updated_at < sqlc.arg(cutoff)::timestamptz
+      AND d.updated_at < sqlc.arg(cutoff)::timestamptz
+      AND o.generation <= d.generation
+    ORDER BY o.updated_at, o.id
+    LIMIT sqlc.arg(batch_size)::int
+    FOR UPDATE OF o SKIP LOCKED
+)
+-- 以有界主键数组定位已锁定的行，避免批量删除时再对目标表做全表哈希连接。
+DELETE FROM outbox_events AS target
+WHERE target.id = ANY(ARRAY(SELECT e.id FROM expired AS e));
+
 -- name: DueBacklog :one
 -- 与 Relay 领取条件保持一致，包括过期且尚未重新领取的发布租约。空队列的等待时间为零。
 SELECT count(*)::bigint AS ready,

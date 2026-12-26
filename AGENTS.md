@@ -32,6 +32,7 @@
 - `internal/metrics/` 管理各进程独立的 Prometheus 注册表，通过依赖注入共享。自定义指标使用 `hooklane_` 前缀，标签只用路由模板和有限分类，禁止资源 ID、URL 及敏感信息。数据库相关计数在提交后更新，积压定时采样，抓取时只读内存。更新指标时同步检查 `monitoring/` 下的抓取配置和 Grafana 面板，共享积压跨副本取 `max`。
 - `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client。先在事务外检查队列 Pending 水位，再按组织轮转领取，游标按已提交的领取顺序推进，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。生产者和消费者共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
 - `internal/event_deliveries/retry.go` 维护 HTTP 业务重试策略和到期换代事务。仅在结果事务安排新重试时增加 `retry_count`。随消费者运行的 `internal/worker/retry/` 扫描已有排期，即使关闭新重试也要处理已排期任务。调度和 Recovery 仅在数据库内推进代次、创建 Outbox，发布由 Relay 负责。
+- `internal/worker/cleanup/` 默认关闭，启用后默认预演。清理只涉及过期且投递已成功的 `closed` Outbox，保留未成功投递所有代次和追踪引用。仅在 Testcontainers 隔离库做删除实验。
 - `internal/worker/recovery/` 默认关闭，分别扫描已发布但仍待领取的投递和执行租约已过期的投递。事务外核验 Redis，事务内先锁投递再锁 Outbox。任务丢失时重置同代 Outbox，执行租约过期时原子关闭旧代、推进投递代次并创建新任务。恢复后统一由 Relay 发布。
 - `internal/circuitbreaker/` 在执行器限流前按端点检查熔断。所有消费者共享 Redis 时间窗口和半开探测租约。熔断拒绝复用延期事务。投递结果提交后才能上报有效样本，统计故障不能触发重复投递。只读状态查询先验证端点归属。
 - `internal/concurrency/` 在熔断通过后、限流前用 Redis Lua 同时申请组织和端点许可。组织 ID 和端点上限来自领取事务。额度不足或无法确认时延期，所有已取得的许可均在退出时独立限时释放，失败靠租期回收。

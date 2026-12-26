@@ -7,13 +7,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Worker 汇集单个 Worker 的发布、消费和恢复指标，所有组件共享同一实例。
+// Worker 汇集单个 Worker 的发布、消费、恢复和清理指标，所有组件共享同一实例。
 type Worker struct {
 	registry                                              *prometheus.Registry
 	active, ready, age, pending, paused                   prometheus.Gauge
 	pressure, retries, deadLetters, circuitOpen           prometheus.Counter
+	cleanupDeleted, cleanupErrors                         prometheus.Counter
 	published, attempts, deliveries, deferred, recoveries *prometheus.CounterVec
-	duration, firstDelay                                  prometheus.Histogram
+	duration, firstDelay, cleanupDuration                 prometheus.Histogram
 }
 
 // NewWorker 创建独立注册表。每个标签仅使用业务代码预定义的有限分类。
@@ -42,6 +43,19 @@ func NewWorker() *Worker {
 			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 15, 30, 60, 120}}),
 		firstDelay: f.NewHistogram(prometheus.HistogramOpts{Name: "hooklane_delivery_first_attempt_delay_seconds", Help: "事件创建至首次尝试开始的等待时间（秒）。",
 			Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 21600, 86400}}),
+		cleanupDeleted: f.NewCounter(prometheus.CounterOpts{
+			Name: "hooklane_outbox_cleanup_deleted_total",
+			Help: "各批清理事务提交后实际删除的历史 Outbox 行数，不含试运行。",
+		}),
+		cleanupErrors: f.NewCounter(prometheus.CounterOpts{
+			Name: "hooklane_outbox_cleanup_errors_total",
+			Help: "发生错误的 Outbox 清理轮次。",
+		}),
+		cleanupDuration: f.NewHistogram(prometheus.HistogramOpts{
+			Name:    "hooklane_outbox_cleanup_duration_seconds",
+			Help:    "每轮 Outbox 清理耗时（秒），包含试运行和失败轮次。",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300},
+		}),
 	}
 }
 

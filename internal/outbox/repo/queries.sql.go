@@ -124,6 +124,23 @@ func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (i
 	return result.RowsAffected(), nil
 }
 
+const countExpiredOutboxes = `-- name: CountExpiredOutboxes :one
+SELECT count(*)
+FROM outbox_events AS o
+JOIN event_deliveries AS d ON d.id = o.delivery_id
+WHERE o.status = 'closed' AND d.status = 'succeeded'
+  AND o.updated_at < $1::timestamptz
+  AND d.updated_at < $1::timestamptz
+  AND o.generation <= d.generation
+`
+
+func (q *Queries) CountExpiredOutboxes(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	row := q.db.QueryRow(ctx, countExpiredOutboxes, cutoff)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createDeferredOutbox = `-- name: CreateDeferredOutbox :execrows
 INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at, traceparent, tracestate)
 SELECT o.delivery_id, $1::int, o.organisation_id, clock_timestamp() + $2::interval,
@@ -209,6 +226,38 @@ type CreateOutboxEventsParams struct {
 
 func (q *Queries) CreateOutboxEvents(ctx context.Context, arg CreateOutboxEventsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createOutboxEvents, arg.TraceParent, arg.TraceState, arg.DeliveryIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredOutboxes = `-- name: DeleteExpiredOutboxes :execrows
+WITH expired AS (
+    SELECT o.id
+    FROM outbox_events AS o
+    JOIN event_deliveries AS d ON d.id = o.delivery_id
+    WHERE o.status = 'closed' AND d.status = 'succeeded'
+      AND o.updated_at < $1::timestamptz
+      AND d.updated_at < $1::timestamptz
+      AND o.generation <= d.generation
+    ORDER BY o.updated_at, o.id
+    LIMIT $2::int
+    FOR UPDATE OF o SKIP LOCKED
+)
+DELETE FROM outbox_events AS target
+WHERE target.id = ANY(ARRAY(SELECT e.id FROM expired AS e))
+`
+
+type DeleteExpiredOutboxesParams struct {
+	Cutoff    pgtype.Timestamptz
+	BatchSize int32
+}
+
+// succeeded 是不可重放的终态。只锁本批 Outbox，不与投递、重试和恢复流程反向争用投递锁。
+// 以有界主键数组定位已锁定的行，避免批量删除时再对目标表做全表哈希连接。
+func (q *Queries) DeleteExpiredOutboxes(ctx context.Context, arg DeleteExpiredOutboxesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredOutboxes, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -356,6 +405,18 @@ func (q *Queries) MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublish
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const outboxCleanupCutoff = `-- name: OutboxCleanupCutoff :one
+SELECT (statement_timestamp() - $1::interval)::timestamptz AS cutoff
+`
+
+// 每轮只读取一次数据库时钟，后续批次沿用该截止时间。
+func (q *Queries) OutboxCleanupCutoff(ctx context.Context, retention pgtype.Interval) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, outboxCleanupCutoff, retention)
+	var cutoff pgtype.Timestamptz
+	err := row.Scan(&cutoff)
+	return cutoff, err
 }
 
 const releaseOutboxEvent = `-- name: ReleaseOutboxEvent :execrows

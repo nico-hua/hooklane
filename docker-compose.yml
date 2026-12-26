@@ -61,6 +61,12 @@ services:
       OUTBOX_QUEUE_HIGH_WATERMARK: ${OUTBOX_QUEUE_HIGH_WATERMARK:-200}
       OUTBOX_QUEUE_LOW_WATERMARK: ${OUTBOX_QUEUE_LOW_WATERMARK:-100}
       OUTBOX_RELAY_ENABLED: ${OUTBOX_RELAY_ENABLED:-true}
+      OUTBOX_CLEANUP_ENABLED: ${OUTBOX_CLEANUP_ENABLED:-false}
+      OUTBOX_CLEANUP_DRY_RUN: ${OUTBOX_CLEANUP_DRY_RUN:-true}
+      OUTBOX_RETENTION_DURATION: ${OUTBOX_RETENTION_DURATION:-168h}
+      OUTBOX_CLEANUP_INTERVAL: ${OUTBOX_CLEANUP_INTERVAL:-1h}
+      OUTBOX_CLEANUP_BATCH_SIZE: ${OUTBOX_CLEANUP_BATCH_SIZE:-500}
+      OUTBOX_CLEANUP_MAX_BATCHES: ${OUTBOX_CLEANUP_MAX_BATCHES:-20}
       ENDPOINT_ENCRYPTION_KEY: ${ENDPOINT_ENCRYPTION_KEY:-}
       DELIVERY_CONSUMER_ENABLED: ${DELIVERY_CONSUMER_ENABLED:-false}
       WORKER_METRICS_ADDR: ${WORKER_METRICS_ADDR:-0.0.0.0:9091}
@@ -165,6 +171,7 @@ services:
       - ./sql/schema/endpoint_concurrency.sql:/docker-entrypoint-initdb.d/160-endpoint_concurrency.sql:ro
       - ./sql/schema/outbox_scheduling.sql:/docker-entrypoint-initdb.d/170-outbox_scheduling.sql:ro
       - ./sql/schema/outbox_tracing.sql:/docker-entrypoint-initdb.d/180-outbox_tracing.sql:ro
+      - ./sql/schema/outbox_cleanup.sql:/docker-entrypoint-initdb.d/190-outbox_cleanup.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

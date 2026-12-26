@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nico-hua/hooklane/internal/worker/cleanup"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/nico-hua/hooklane/internal/worker/recovery"
 )
@@ -19,6 +20,8 @@ func workerEnv(t *testing.T) {
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
 		"OUTBOX_QUEUE_HIGH_WATERMARK", "OUTBOX_QUEUE_LOW_WATERMARK",
+		"OUTBOX_CLEANUP_ENABLED", "OUTBOX_CLEANUP_DRY_RUN", "OUTBOX_RETENTION_DURATION",
+		"OUTBOX_CLEANUP_INTERVAL", "OUTBOX_CLEANUP_BATCH_SIZE", "OUTBOX_CLEANUP_MAX_BATCHES",
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY", "ORGANISATION_MAX_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
 		"DELIVERY_HTTP_TIMEOUT", "DELIVERY_RESPONSE_MAX_BYTES",
@@ -170,6 +173,34 @@ func TestRetryConfig(t *testing.T) {
 	}
 }
 
+// TestCleanupConfig 验证默认不开启，独立启用时仍需明确关闭预演才能进行删除。
+func TestCleanupConfig(t *testing.T) {
+	workerEnv(t)
+	cfg, err := loadConfig()
+	if err != nil || cfg.cleanupEnabled || cfg.cleanup != (cleanup.Config{
+		DryRun: true, Retention: 168 * time.Hour, Interval: time.Hour, BatchSize: 500, MaxBatches: 20,
+	}) {
+		t.Fatalf("清理默认配置错误 %v", err)
+	}
+	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
+	t.Setenv("OUTBOX_CLEANUP_ENABLED", "true")
+	cfg, err = loadConfig()
+	if err != nil || !cfg.cleanupEnabled || !cfg.cleanup.DryRun || cfg.consumerEnabled || cfg.relayEnabled || cfg.recoveryEnabled {
+		t.Fatal("仅启用清理时应默认预演")
+	}
+	t.Setenv("OUTBOX_CLEANUP_DRY_RUN", "false")
+	t.Setenv("OUTBOX_RETENTION_DURATION", "48h")
+	t.Setenv("OUTBOX_CLEANUP_INTERVAL", "30m")
+	t.Setenv("OUTBOX_CLEANUP_BATCH_SIZE", "8")
+	t.Setenv("OUTBOX_CLEANUP_MAX_BATCHES", "3")
+	cfg, err = loadConfig()
+	if err != nil || cfg.cleanup != (cleanup.Config{
+		Retention: 48 * time.Hour, Interval: 30 * time.Minute, BatchSize: 8, MaxBatches: 3,
+	}) {
+		t.Fatalf("自定义清理参数未生效 %v", err)
+	}
+}
+
 // TestRecoveryConfig 验证故障恢复可以独立配置，扫描批量和时间阈值不受发布参数影响。
 func TestRecoveryConfig(t *testing.T) {
 	workerEnv(t)
@@ -207,6 +238,11 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"OUTBOX_QUEUE_HIGH_WATERMARK", "secret"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "secret"},
 		{"OUTBOX_QUEUE_HIGH_WATERMARK", "0"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "-1"},
 		{"OUTBOX_QUEUE_HIGH_WATERMARK", "100"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "201"},
+		{"OUTBOX_CLEANUP_ENABLED", "secret"}, {"OUTBOX_CLEANUP_DRY_RUN", "secret"},
+		{"OUTBOX_RETENTION_DURATION", "secret"}, {"OUTBOX_RETENTION_DURATION", "0s"},
+		{"OUTBOX_CLEANUP_INTERVAL", "secret"}, {"OUTBOX_CLEANUP_INTERVAL", "0s"},
+		{"OUTBOX_CLEANUP_BATCH_SIZE", "secret"}, {"OUTBOX_CLEANUP_BATCH_SIZE", "0"},
+		{"OUTBOX_CLEANUP_MAX_BATCHES", "secret"}, {"OUTBOX_CLEANUP_MAX_BATCHES", "0"},
 		{"OUTBOX_RELAY_ENABLED", "secret"}, {"DELIVERY_CONSUMER_ENABLED", "secret"},
 		{"ORGANISATION_MAX_CONCURRENCY", "secret"}, {"ORGANISATION_MAX_CONCURRENCY", "-1"},
 		{"ORGANISATION_MAX_CONCURRENCY", "0"}, {"ORGANISATION_MAX_CONCURRENCY", "2147483648"},

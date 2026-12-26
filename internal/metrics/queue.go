@@ -1,5 +1,7 @@
 package metrics
 
+import "time"
+
 // SampleBacklog 同时更新同一时刻的到期任务总量和最老任务等待秒数。
 func (m *Worker) SampleBacklog(ready int64, oldestSeconds float64) {
 	m.ready.Set(float64(ready))
@@ -34,4 +36,22 @@ func (m *Worker) Publish(success bool) {
 		result = "success"
 	}
 	m.published.WithLabelValues(result).Inc()
+}
+
+// CleanupDeleted 仅在每批清理事务提交后累计实际删除行数，后续批次失败仍保留已提交的计数。
+func (m *Worker) CleanupDeleted(n int64) {
+	if m != nil && n > 0 {
+		m.cleanupDeleted.Add(float64(n))
+	}
+}
+
+// CleanupFinished 每轮结束时记录一次耗时和失败状态，包含试运行和无候选任务的轮次。
+func (m *Worker) CleanupFinished(elapsed time.Duration, failed bool) {
+	if m == nil {
+		return
+	}
+	m.cleanupDuration.Observe(elapsed.Seconds())
+	if failed {
+		m.cleanupErrors.Inc()
+	}
 }

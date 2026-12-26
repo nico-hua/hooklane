@@ -16,11 +16,15 @@ type Querier interface {
 	ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error)
 	// 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
 	CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error)
+	CountExpiredOutboxes(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
 	CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOutboxParams) (int64, error)
 	// 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
 	CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.UUID) ([]CreateNextOutboxesRow, error)
 	CreateOutboxEvents(ctx context.Context, arg CreateOutboxEventsParams) (int64, error)
+	// succeeded 是不可重放的终态。只锁本批 Outbox，不与投递、重试和恢复流程反向争用投递锁。
+	// 以有界主键数组定位已锁定的行，避免批量删除时再对目标表做全表哈希连接。
+	DeleteExpiredOutboxes(ctx context.Context, arg DeleteExpiredOutboxesParams) (int64, error)
 	// 与 Relay 领取条件保持一致，包括过期且尚未重新领取的发布租约。空队列的等待时间为零。
 	DueBacklog(ctx context.Context) (DueBacklogRow, error)
 	// 本轮遍历固定截止时间，持续入队也能走到末尾并回到队首。检查 Redis 时不持有行锁。
@@ -29,6 +33,8 @@ type Querier interface {
 	LockExecutionOutbox(ctx context.Context, arg LockExecutionOutboxParams) (pgtype.UUID, error)
 	// 取得行锁后再用数据库实时时钟校验租约，避免把锁等待时间误当作有效期。
 	MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublishedParams) (int64, error)
+	// 每轮只读取一次数据库时钟，后续批次沿用该截止时间。
+	OutboxCleanupCutoff(ctx context.Context, retention pgtype.Interval) (pgtype.Timestamptz, error)
 	ReleaseOutboxEvent(ctx context.Context, arg ReleaseOutboxEventParams) (int64, error)
 	// 调用方已先锁定待投递行。用原发布时间和次数排除并发重新发布后的同代任务。
 	ResetPublishedOutbox(ctx context.Context, arg ResetPublishedOutboxParams) (int64, error)

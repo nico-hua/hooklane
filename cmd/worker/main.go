@@ -1,4 +1,4 @@
-// Hooklane Worker 按配置管理 Outbox Relay、投递消费者、重试调度和故障恢复。
+// Hooklane Worker 按配置管理 Outbox Relay、投递消费者、重试调度、故障恢复和历史清理。
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
 	"github.com/nico-hua/hooklane/internal/tracing"
+	"github.com/nico-hua/hooklane/internal/worker/cleanup"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
@@ -64,8 +65,9 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 	if err != nil {
 		return err
 	}
-	if !cfg.relayEnabled && !cfg.consumerEnabled && !cfg.recoveryEnabled {
-		return errors.New("Worker 至少需要启用 Relay、消费者或故障恢复中的一项")
+	needsQueue := cfg.relayEnabled || cfg.consumerEnabled || cfg.recoveryEnabled
+	if !needsQueue && !cfg.cleanupEnabled {
+		return errors.New("Worker 至少需要启用 Relay、消费者、故障恢复或 Outbox 清理中的一项")
 	}
 	if cfg.consumerEnabled && buildExecutor == nil {
 		return errors.New("尚未装配投递执行器，无法启用消费者")
@@ -80,14 +82,24 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 	defer pool.Close()
 
 	m := metrics.NewWorker()
-	// 即使只运行消费者或恢复扫描，也使用相同的队列检查能力定时采样。
-	client := producer.NewClient(cfg.redis, cfg.relay.PublishTimeout)
-	// 保留启动错误，同时避免将客户端关闭错误中的连接参数写入日志。
-	defer func() {
-		if closeErr := client.Close(); closeErr != nil {
-			err = errors.Join(err, errors.New("关闭 Asynq 客户端失败"))
+	var cleaner *cleanup.Cleaner
+	if cfg.cleanupEnabled {
+		cleaner, err = cleanup.New(pool, cfg.cleanup, logger, m)
+		if err != nil {
+			return err
 		}
-	}()
+	}
+	// 单独运行清理时不创建 Asynq 客户端，也不轮询 Redis。
+	var client *producer.Client
+	if needsQueue {
+		client = producer.NewClient(cfg.redis, cfg.relay.PublishTimeout)
+		// 保留启动错误，同时避免将客户端关闭错误中的连接参数写入日志。
+		defer func() {
+			if closeErr := client.Close(); closeErr != nil {
+				err = errors.Join(err, errors.New("关闭 Asynq 客户端失败"))
+			}
+		}()
+	}
 	var relay *producer.Relay
 	if cfg.relayEnabled {
 		relay, err = producer.NewRelay(pool, client, cfg.relay, logger)
@@ -155,8 +167,16 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 	var wg sync.WaitGroup
 	// 监控监听和采样独立运行，关闭连接池前必须等待它们退出。
 	wg.Go(func() { runMetrics(ctx, cfg.metricsAddr, m.Handler(), logger) })
-	// 采样失败只影响观测结果，发布和消费不等待采样。
-	wg.Go(func() { producer.SampleQueues(ctx, pool, client, m, logger) })
+	if client != nil {
+		// 采样失败只影响观测结果，发布和消费不等待采样。
+		wg.Go(func() { producer.SampleQueues(ctx, pool, client, m, logger) })
+	}
+	if cleaner != nil {
+		logger.Info("Outbox 历史清理启动", "dry_run", cfg.cleanup.DryRun, "retention", cfg.cleanup.Retention,
+			"interval", cfg.cleanup.Interval, "batch_size", cfg.cleanup.BatchSize, "max_batches", cfg.cleanup.MaxBatches)
+		// 与其他组件共用退出信号，等待清理循环返回后再释放连接池。
+		wg.Go(func() { cleaner.Run(ctx) })
+	}
 	if scheduler != nil {
 		logger.Info("投递重试调度启动", "new_retries_enabled", cfg.retryPolicy.Enabled,
 			"max_retries", cfg.retryPolicy.MaxRetries, "interval", cfg.retryScan.Interval, "batch_size", cfg.retryScan.BatchSize)

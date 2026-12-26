@@ -74,9 +74,11 @@ try {
 
 已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)应用新增的建表脚本。
 
-API 与开启消费的 Worker 必须使用相同的 `ENDPOINT_ENCRYPTION_KEY`，采用标准 Base64 编码的独立 32 字节随机值。请单独备份，丢失后无法解密现有端点密钥。仅运行 Relay 或 Recovery 时 Worker 无需该配置。
+API 与开启消费的 Worker 必须使用相同的 `ENDPOINT_ENCRYPTION_KEY`，采用标准 Base64 编码的独立 32 字节随机值。请单独备份，丢失后无法解密现有端点密钥。仅运行 Relay、Recovery 或历史清理时 Worker 无需该配置。
 
-**已有卷升级到 Phase 7.2**。在运行新版 API 和 Worker 前，先按[升级说明](docs/本地开发.md#初始化或升级数据库)执行 `sql/schema/outbox_tracing.sql`。新增的两个字段允许为空，保留原数据。关闭追踪的部署也需要执行脚本。
+**已有卷升级到 Phase 7.3**。按[升级说明](docs/本地开发.md#初始化或升级数据库)执行 `sql/schema/outbox_cleanup.sql`，为已关闭的 Outbox 建立部分索引。该脚本本身不删除数据。Phase 7.1 及更早的库还要先补齐 `outbox_tracing.sql` 等中间版本脚本。
+
+**[历史 Outbox 清理](docs/本地开发.md#预演历史-outbox-清理)** 默认关闭。设置 `OUTBOX_CLEANUP_ENABLED=true` 时默认只统计。只有显式设置 `OUTBOX_CLEANUP_DRY_RUN=false` 才会删除。默认保留 7 天，每个 Worker 每轮最多删 10,000 条。只处理已成功投递且过期的已关闭任务，保留事件、投递、尝试和全部死信。
 
 **2. 启动并验证。**
 
@@ -131,9 +133,10 @@ API 就绪检查应返回 `200`。Worker 启动后也会发布历史积压任务
 | `internal/api_keys/` | 项目密钥的生成、管理、认证与写入前复核 |
 | `internal/events/` | 幂等接入、订阅匹配编排、事件查询与路由事务 |
 | `internal/event_deliveries/` | 投递查询、执行租约、结果回写、自动重试和死信重放 |
-| `cmd/worker/` | Worker 配置、生产者、消费者与故障恢复组件的装配和优雅停机 |
+| `cmd/worker/` | Worker 配置、生产者、消费者、恢复及历史清理组件的装配和优雅停机 |
 | `internal/common/envconfig/` | API 和 Worker 共用的数据库配置读取逻辑 |
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
+| `internal/worker/cleanup/` | 预演或分批清理成功投递的历史 Outbox，支持单独运行 |
 | `internal/worker/producer/` | 按组织轮转、检查队列水位、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
 | `internal/circuitbreaker/` | Redis 滑动窗口、状态切换、独占探测与只读查询 |

@@ -1,10 +1,10 @@
 {
   "uid": "hooklane",
   "title": "Hooklane · Webhook 投递监控",
-  "description": "查看事件接入、投递性能、队列积压和故障恢复。速率、增量和分位数使用 5 分钟滑动窗口。",
+  "description": "查看事件接入、投递性能、队列积压和故障恢复。Outbox 清理统计最近 24 小时，其他速率、增量和分位数使用 5 分钟滑动窗口。",
   "tags": ["Hooklane","Webhook"],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": false,
   "timezone": "browser",
   "time": {"from":"now-1h","to":"now"},
@@ -762,10 +762,155 @@
       ]
     },
     {
+      "id": 31,
+      "type": "stat",
+      "title": "Outbox 清理轮次 · 24 小时",
+      "gridPos": {"x":0,"y":37,"w":6,"h":5},
+      "description": "近 24 小时各 Worker 完成的清理轮次估计值，包含试运行、空轮次和失败轮次。",
+      "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "暂无数据",
+          "color": {"mode":"thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{"value":null,"color":"blue"}]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {"calcs":["lastNotNull"],"fields":"","values":false}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hooklane_outbox_cleanup_duration_seconds_count{job=\"worker\"}[24h]))",
+          "legendFormat": "Outbox 清理轮次",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "type": "stat",
+      "title": "Outbox 已删除行数 · 24 小时",
+      "gridPos": {"x":6,"y":37,"w":6,"h":5},
+      "description": "近 24 小时各 Worker 已提交的删除行数估计值。试运行不增加计数，某批失败时仍保留先前已提交批次的计数。",
+      "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "暂无数据",
+          "color": {"mode":"thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{"value":null,"color":"purple"}]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {"calcs":["lastNotNull"],"fields":"","values":false}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hooklane_outbox_cleanup_deleted_total{job=\"worker\"}[24h]))",
+          "legendFormat": "Outbox 已删除行数",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "type": "stat",
+      "title": "Outbox 清理平均耗时 · 24 小时",
+      "gridPos": {"x":12,"y":37,"w":6,"h":5},
+      "description": "近 24 小时所有 Worker 的清理总耗时除以总轮次，包含试运行和失败轮次。没有观测到清理轮次时不显示耗时。",
+      "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "noValue": "暂无数据",
+          "mappings": [{"type":"value","options":{"-1":{"text":"暂无样本","color":"#8794a6","index":0}}}],
+          "color": {"mode":"thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{"value":null,"color":"blue"}]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {"calcs":["lastNotNull"],"fields":"","values":false}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hooklane_outbox_cleanup_duration_seconds_sum{job=\"worker\"}[24h])) / (sum(increase(hooklane_outbox_cleanup_duration_seconds_count{job=\"worker\"}[24h])) > 0) or vector(-1)",
+          "legendFormat": "Outbox 清理平均耗时",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "type": "stat",
+      "title": "Outbox 清理失败轮次 · 24 小时",
+      "gridPos": {"x":18,"y":37,"w":6,"h":5},
+      "description": "近 24 小时各 Worker 清理失败的轮次估计值。每轮最多计一次，包含试运行。",
+      "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "暂无数据",
+          "color": {"mode":"thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{"value":null,"color":"green"},{"value":0.001,"color":"red"}]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {"calcs":["lastNotNull"],"fields":"","values":false}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hooklane_outbox_cleanup_errors_total{job=\"worker\"}[24h]))",
+          "legendFormat": "Outbox 清理失败轮次",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
       "id": 24,
       "type": "row",
       "title": "系统稳定性",
-      "gridPos": {"x":0,"y":37,"w":24,"h":1},
+      "gridPos": {"x":0,"y":42,"w":24,"h":1},
       "collapsed": false,
       "panels": []
     },
@@ -773,7 +918,7 @@
       "id": 25,
       "type": "timeseries",
       "title": "投递尝试结果",
-      "gridPos": {"x":0,"y":38,"w":8,"h":8},
+      "gridPos": {"x":0,"y":43,"w":8,"h":8},
       "description": "近 5 分钟按单次尝试结果统计。同一条投递可能有多次尝试。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {
@@ -817,7 +962,7 @@
       "id": 26,
       "type": "timeseries",
       "title": "自动重试次数",
-      "gridPos": {"x":8,"y":38,"w":8,"h":8},
+      "gridPos": {"x":8,"y":43,"w":8,"h":8},
       "description": "近 5 分钟已安排的 HTTP 业务重试次数。故障恢复、排队延期和 Outbox 发布重试单独统计。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {
@@ -847,7 +992,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "限流与并发延期",
-      "gridPos": {"x":16,"y":38,"w":8,"h":8},
+      "gridPos": {"x":16,"y":43,"w":8,"h":8},
       "description": "近 5 分钟因端点令牌不足或并发额度耗尽而推迟的任务次数。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {
@@ -891,7 +1036,7 @@
       "id": 28,
       "type": "timeseries",
       "title": "熔断与探测",
-      "gridPos": {"x":0,"y":46,"w":8,"h":8},
+      "gridPos": {"x":0,"y":51,"w":8,"h":8},
       "description": "近 5 分钟进入 Open 的次数，以及因冷却或半开探测占用而延期的次数。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {
@@ -935,7 +1080,7 @@
       "id": 29,
       "type": "timeseries",
       "title": "故障恢复次数",
-      "gridPos": {"x":8,"y":46,"w":8,"h":8},
+      "gridPos": {"x":8,"y":51,"w":8,"h":8},
       "description": "近 5 分钟重新发布丢失的调度和接管过期执行租约的成功次数。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {
@@ -972,7 +1117,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "保护机制异常延期",
-      "gridPos": {"x":16,"y":46,"w":8,"h":8},
+      "gridPos": {"x":16,"y":51,"w":8,"h":8},
       "description": "近 5 分钟无法确认限流、并发或熔断资格时采取保护性延期的次数。",
       "datasource": {"type":"prometheus","uid":"hooklane-prometheus"},
       "fieldConfig": {

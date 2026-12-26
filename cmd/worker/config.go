@@ -13,6 +13,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/tracing"
+	"github.com/nico-hua/hooklane/internal/worker/cleanup"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
@@ -28,6 +29,8 @@ type config struct {
 	redis            queue.Config
 	breaker          circuitbreaker.Config
 	relay            producer.Config
+	cleanup          cleanup.Config
+	cleanupEnabled   bool
 	recovery         recovery.Config
 	retryPolicy      eventdeliveries.RetryPolicy
 	retryScan        retry.Config
@@ -92,6 +95,14 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("OUTBOX_RELAY_ENABLED 必须是布尔值")
 	}
+	cleanupEnabled, err := strconv.ParseBool(envconfig.Or("OUTBOX_CLEANUP_ENABLED", "false"))
+	if err != nil {
+		return config{}, errors.New("OUTBOX_CLEANUP_ENABLED 必须是布尔值")
+	}
+	cleanupCfg, err := loadCleanupConfig()
+	if err != nil {
+		return config{}, err
+	}
 	consumerEnabled, err := strconv.ParseBool(envconfig.Or("DELIVERY_CONSUMER_ENABLED", "false"))
 	if err != nil {
 		return config{}, errors.New("DELIVERY_CONSUMER_ENABLED 必须是布尔值")
@@ -154,6 +165,8 @@ func loadConfig() (config, error) {
 		redis:            redisCfg,
 		breaker:          breaker,
 		relay:            relay,
+		cleanup:          cleanupCfg,
+		cleanupEnabled:   cleanupEnabled,
 		recovery:         recoveryCfg,
 		retryPolicy:      policy,
 		retryScan:        scan,
@@ -167,6 +180,33 @@ func loadConfig() (config, error) {
 		httpTimeout:      httpTimeout,
 		responseMaxBytes: responseMaxBytes,
 	}, nil
+}
+
+// loadCleanupConfig 默认开启预演。即使清理开关已打开，也需要明确关闭预演才能删除。
+func loadCleanupConfig() (cleanup.Config, error) {
+	var cfg cleanup.Config
+	var err error
+	cfg.DryRun, err = strconv.ParseBool(envconfig.Or("OUTBOX_CLEANUP_DRY_RUN", "true"))
+	if err != nil {
+		return cfg, errors.New("OUTBOX_CLEANUP_DRY_RUN 必须是布尔值")
+	}
+	cfg.Retention, err = time.ParseDuration(envconfig.Or("OUTBOX_RETENTION_DURATION", "168h"))
+	if err != nil {
+		return cfg, errors.New("OUTBOX_RETENTION_DURATION 必须是有效时长")
+	}
+	cfg.Interval, err = time.ParseDuration(envconfig.Or("OUTBOX_CLEANUP_INTERVAL", "1h"))
+	if err != nil {
+		return cfg, errors.New("OUTBOX_CLEANUP_INTERVAL 必须是有效时长")
+	}
+	cfg.BatchSize, err = strconv.Atoi(envconfig.Or("OUTBOX_CLEANUP_BATCH_SIZE", "500"))
+	if err != nil {
+		return cfg, errors.New("OUTBOX_CLEANUP_BATCH_SIZE 必须是整数")
+	}
+	cfg.MaxBatches, err = strconv.Atoi(envconfig.Or("OUTBOX_CLEANUP_MAX_BATCHES", "20"))
+	if err != nil {
+		return cfg, errors.New("OUTBOX_CLEANUP_MAX_BATCHES 必须是整数")
+	}
+	return cfg, cfg.Validate()
 }
 
 // loadBreakerConfig 探测租期覆盖完整任务超时，并为网络和回写预留五秒。
