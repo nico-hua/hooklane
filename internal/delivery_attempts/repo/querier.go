@@ -16,11 +16,11 @@ type Querier interface {
 	// 插入没有返回记录时，区分同代已执行和数据库意外跳过写入。
 	HasAttempt(ctx context.Context, arg HasAttemptParams) (bool, error)
 	// 只结束本次锁定的过期代次。尚未创建尝试允许跳过，存在的尝试必须全部更新。
-	InterruptAttempts(ctx context.Context, deliveryIds []pgtype.UUID) (bool, error)
+	InterruptAttempts(ctx context.Context, deliveryIds []pgtype.UUID) (InterruptAttemptsRow, error)
 	// 仅公开执行时已脱敏的摘要，按本投递的连续尝试序号倒序读取所有代次。
 	ListAttempts(ctx context.Context, arg ListAttemptsParams) ([]ListAttemptsRow, error)
 	// 调用方已锁定投递和同代 Outbox，前一代未创建尝试时不占用序号。
-	StartAttempt(ctx context.Context, arg StartAttemptParams) (pgtype.UUID, error)
+	StartAttempt(ctx context.Context, arg StartAttemptParams) (StartAttemptRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

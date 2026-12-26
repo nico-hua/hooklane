@@ -1,3 +1,15 @@
+-- name: DueBacklog :one
+-- 与 Relay 领取条件保持一致，包括过期且尚未重新领取的发布租约。空队列的等待时间为零。
+SELECT count(*)::bigint AS ready,
+       COALESCE(extract(epoch FROM statement_timestamp() - min(due_at)), 0)::double precision AS oldest_seconds
+FROM (
+    SELECT available_at AS due_at FROM outbox_events
+    WHERE status = 'ready' AND available_at <= statement_timestamp()
+    UNION ALL
+    SELECT locked_until FROM outbox_events
+    WHERE status = 'leased' AND locked_until <= statement_timestamp()
+) AS due;
+
 -- name: CreateOutboxEvents :execrows
 INSERT INTO outbox_events (delivery_id, organisation_id)
 SELECT d.id, p.organisation_id

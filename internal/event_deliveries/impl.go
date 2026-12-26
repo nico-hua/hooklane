@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/event_deliveries/repo"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 )
 
@@ -64,9 +65,16 @@ func CreateBatch(ctx context.Context, tx pgx.Tx, eventID pgtype.UUID, targets []
 
 // Service 使用进程共享的连接池查询和领取投递记录。
 type Service struct {
-	pool   *pgxpool.Pool
-	retry  RetryPolicy
-	logger *slog.Logger
+	pool    *pgxpool.Pool
+	retry   RetryPolicy
+	logger  *slog.Logger
+	metrics *metrics.Worker
+}
+
+// WithMetrics 为 Worker 绑定进程级采集器，保留原服务及其连接池的所有权。
+func (s Service) WithMetrics(m *metrics.Worker) *Service {
+	s.metrics = m
+	return &s
 }
 
 // NewService 创建投递服务，连接池由调用方关闭。

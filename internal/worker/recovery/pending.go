@@ -86,6 +86,7 @@ func (r *Recovery) checkPublication(ctx context.Context, item outbox.Publication
 		return false
 	}
 	if changed {
+		r.metrics.Recover("pending")
 		log.Info("已恢复待发布任务", "result", "ready", "reason", reason)
 	} else {
 		log.Debug("投递或发布状态已变化，跳过补发", "result", "skipped")

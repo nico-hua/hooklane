@@ -135,7 +135,7 @@ func TestConcurrencyGuards(t *testing.T) {
 	id := pageJSON[endpointView](t, c.call(ctx, "GET", path, c.owner.token, ""), 1)[0].ID
 	path += "/" + id
 	rdb := testBucketClient(t, c.cfg.Addr)
-	service := eventdeliveries.NewService(c.pool)
+	service := eventdeliveries.NewService(c.pool).WithMetrics(c.workerMetrics)
 	slots := concurrency.New(rdb, 5, time.Minute)
 	// 先领取所有测试投递，保证每次 Relay 只处理预期的首代任务。
 	claim := func(key string) eventdeliveries.Lease {
@@ -191,6 +191,11 @@ func TestConcurrencyGuards(t *testing.T) {
 		t.Fatalf("受保护的投递意外执行 %v", err)
 	}
 	c.checkDelayed(t, limited, 0, 0)
+	for _, reason := range []string{"endpoint_concurrency", "concurrency_unavailable", "rate_limited"} {
+		c.checkWorkerMetric(t, "delivery_deferred_total", 1, "reason", reason)
+	}
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 0)
+	c.checkWorkerMetric(t, "retries_total", 0)
 	next, err := b.Allow(ctx, id)
 	if err != nil || !next.Probe() {
 		t.Fatalf("延期未归还探测资格 %v", err)

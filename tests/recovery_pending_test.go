@@ -26,6 +26,7 @@ func (c consumerFixture) newRecovery(t *testing.T, size int) *recovery.Recovery 
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.WithMetrics(c.workerMetrics)
 	// 每个实例拥有自己的 Redis 连接池。
 	t.Cleanup(func() {
 		if err := r.Close(); err != nil {
@@ -81,6 +82,9 @@ func TestRecoveryPending(t *testing.T) {
 		if n, err := r.RecoverPending(ctx); err != nil || n != want {
 			t.Fatalf("第 %d 页应恢复 %d 条，实际 %d，错误 %v", i+1, want, n, err)
 		}
+	}
+	if metricValue(t, c.workerMetrics.Gatherer(), "hooklane_recoveries_total", "type", "pending") != 2 {
+		t.Fatal("未按实际重置数量统计待发布任务恢复")
 	}
 	// 检查完成后首条才丢失。允许完整一页后先读到空页，再从头检查。
 	if err := c.inspector.DeleteTask(queue.QueueName, ids[0]); err != nil {

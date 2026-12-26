@@ -25,6 +25,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/concurrency"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
@@ -84,12 +85,13 @@ func (c consumerFixture) startProtectedConsumer(t *testing.T, d *dispatcher.Disp
 		t.Fatal(err)
 	}
 	slots := concurrency.New(rdb, organisationMax, 20*time.Second)
-	exec := executor.New(service, d, c.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg), slots)
+	service = service.WithMetrics(c.workerMetrics)
+	exec := executor.New(service, d, c.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg).WithMetrics(c.workerMetrics), slots)
 	handler, err := consumer.NewHandler(service, exec, 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := consumer.NewServer(c.cfg, 2, 15*time.Second, handler)
+	server, err := consumer.NewServer(c.cfg, 2, 15*time.Second, handler.WithMetrics(c.workerMetrics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +117,8 @@ func (c consumerFixture) webhookTarget(ctx context.Context, t *testing.T, url st
 func (c consumerFixture) webhookHTTP(t *testing.T, enabled bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	// 同一隔离数据库运行两种重试策略，各自核对本轮提交的指标。
+	c.workerMetrics = metrics.NewWorker()
 	var calls atomic.Int32
 	// 只监听 httptest 的环回地址，超时场景通过请求取消信号结束。
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +197,21 @@ func (c consumerFixture) webhookHTTP(t *testing.T, enabled bool) {
 	if n := calls.Load(); n != int32(len(cases)) {
 		t.Fatalf("每次投递只应发送一次请求，实际收到 %d 次", n)
 	}
+	// 超时发生在对端已接收请求后，记为未知尝试。只有未安排再试的失败才进入死信。
+	retries := 0.0
+	if enabled {
+		retries = 4
+	}
+	c.checkWorkerMetric(t, "delivery_duration_seconds", 9)
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 9)
+	c.checkWorkerMetric(t, "delivery_attempts_total", 3, "result", "succeeded")
+	c.checkWorkerMetric(t, "delivery_attempts_total", 5, "result", "failed")
+	c.checkWorkerMetric(t, "delivery_attempts_total", 1, "result", "unknown")
+	c.checkWorkerMetric(t, "deliveries_total", 3, "result", "succeeded")
+	c.checkWorkerMetric(t, "deliveries_total", 6-retries, "result", "dead_letter")
+	c.checkWorkerMetric(t, "dead_letters_total", 6-retries)
+	c.checkWorkerMetric(t, "retries_total", retries)
+	c.checkWorkerMetric(t, "worker_active", 0)
 }
 
 // checkWebhookRequest 在返回 HTTP 响应前检查数据库，证明尝试已提交且没有跨网络请求持有行锁。
@@ -296,4 +315,7 @@ func (c consumerFixture) blockedWebhook(t *testing.T) {
 	c.waitConsumerTask(ctx, t, task.OutboxID, asynq.TaskStateCompleted)
 	assertStaleLease(ctx, t, repo.New(c.pool), row)
 	c.checkWebhookResult(ctx, t, task.OutboxID, "failed", "blocked_target", 0)
+	c.checkWorkerMetric(t, "delivery_duration_seconds", 0)
+	c.checkWorkerMetric(t, "delivery_attempts_total", 1, "result", "failed")
+	c.checkWorkerMetric(t, "dead_letters_total", 1)
 }

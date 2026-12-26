@@ -13,6 +13,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
 	"github.com/nico-hua/hooklane/internal/health"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
@@ -24,6 +25,7 @@ import (
 type Dependencies struct {
 	Pool          *pgxpool.Pool
 	Logger        *slog.Logger
+	Metrics       *metrics.API
 	Auth          *auth.Service
 	APIKeys       *apikeys.Service
 	Organisations *organisations.Service
@@ -39,6 +41,8 @@ type Dependencies struct {
 // NewRouter 分离公开、后台 JWT 和外部项目密钥路由，外部鉴权与事件处理共用请求期限。
 func NewRouter(d Dependencies) *gin.Engine {
 	engine := gin.New()
+	engine.Use(d.Metrics.Middleware)
+	engine.GET("/metrics", gin.WrapH(d.Metrics.Handler()))
 	health.RegisterRoutes(engine, d.Pool, d.Logger)
 	v1 := engine.Group("/v1")
 	protected := v1.Group("", d.Auth.RequireAccessToken())

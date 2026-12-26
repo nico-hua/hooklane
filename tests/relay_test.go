@@ -13,6 +13,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 	"github.com/redis/go-redis/v9"
@@ -81,6 +82,8 @@ func TestRelayPublication(t *testing.T) {
 	}
 
 	// 临时禁止 Redis 写入，验证 API 不依赖队列，并用同一个 Relay 和连接池重试。
+	m := metrics.NewWorker()
+	relay.WithMetrics(m)
 	if err := admin.Do(ctx, "ACL", "SETUSER", "default", "-@write", "-@scripting").Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +96,9 @@ func TestRelayPublication(t *testing.T) {
 	}
 	if err := admin.Do(ctx, "ACL", "SETUSER", "default", "+@write", "+@scripting").Err(); err != nil {
 		t.Fatal(err)
+	}
+	if metricValue(t, m.Gatherer(), "hooklane_outbox_publish_total", "result", "failure") != 3 {
+		t.Fatal("未统计实际释放的失败发布")
 	}
 	// 仅提前符合预期的重试时间，避免依赖固定等待或轮询时序。
 	tag, err := f.pool.Exec(ctx, `UPDATE outbox_events SET available_at=now()
@@ -118,6 +124,9 @@ func TestRelayPublication(t *testing.T) {
 	}
 	if _, err := relay.RunOnce(ctx); err == nil {
 		t.Fatal("数据库拒绝确认时应报告错误")
+	}
+	if metricValue(t, m.Gatherer(), "hooklane_outbox_publish_total", "result", "success") != 3 {
+		t.Fatal("发布确认回滚不应计入成功")
 	}
 	info, err := inspector.GetQueueInfo("delivery")
 	if err != nil || info.Pending != 6 {

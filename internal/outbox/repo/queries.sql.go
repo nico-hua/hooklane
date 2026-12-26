@@ -193,6 +193,31 @@ func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.U
 	return result.RowsAffected(), nil
 }
 
+const dueBacklog = `-- name: DueBacklog :one
+SELECT count(*)::bigint AS ready,
+       COALESCE(extract(epoch FROM statement_timestamp() - min(due_at)), 0)::double precision AS oldest_seconds
+FROM (
+    SELECT available_at AS due_at FROM outbox_events
+    WHERE status = 'ready' AND available_at <= statement_timestamp()
+    UNION ALL
+    SELECT locked_until FROM outbox_events
+    WHERE status = 'leased' AND locked_until <= statement_timestamp()
+) AS due
+`
+
+type DueBacklogRow struct {
+	Ready         int64
+	OldestSeconds float64
+}
+
+// 与 Relay 领取条件保持一致，包括过期且尚未重新领取的发布租约。空队列的等待时间为零。
+func (q *Queries) DueBacklog(ctx context.Context) (DueBacklogRow, error) {
+	row := q.db.QueryRow(ctx, dueBacklog)
+	var i DueBacklogRow
+	err := row.Scan(&i.Ready, &i.OldestSeconds)
+	return i, err
+}
+
 const listPendingPublications = `-- name: ListPendingPublications :many
 WITH bounds AS (
     SELECT COALESCE($4::timestamptz, statement_timestamp() - $5::interval)::timestamptz AS scan_cutoff

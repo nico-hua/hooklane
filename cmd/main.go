@@ -22,6 +22,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
@@ -65,8 +66,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			logger.Warn("关闭熔断查询连接失败")
 		}
 	}()
+	telemetry := metrics.NewAPI()
 	router := api.NewRouter(api.Dependencies{
 		Pool: pool, Logger: logger, Auth: accounts,
+		Metrics:       telemetry,
 		Organisations: organisations.NewService(pool),
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
@@ -74,7 +77,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Endpoints:     endpoints.NewService(pool, cfg.secrets, circuitbreaker.NewReader(rdb)),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
-		Events:        events.NewService(pool),
+		Events:        events.NewService(pool, telemetry),
 		Deliveries:    eventdeliveries.NewService(pool),
 	})
 	server := &http.Server{

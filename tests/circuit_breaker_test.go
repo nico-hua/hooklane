@@ -15,6 +15,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/circuitbreaker"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
 	"github.com/nico-hua/hooklane/internal/worker/executor"
 	"github.com/redis/go-redis/v9"
@@ -49,7 +50,8 @@ func TestCircuitBreaker(t *testing.T) {
 	rdb := newRelayRedis(t)
 	cfg := breakerConfig()
 	a := circuitbreaker.New(rdb, cfg)
-	b := circuitbreaker.New(testBucketClient(t, rdb.Options().Addr), cfg)
+	m := metrics.NewWorker()
+	b := circuitbreaker.New(testBucketClient(t, rdb.Options().Addr), cfg).WithMetrics(m)
 	const id = "alpha"
 	// 多个正常请求在同一版本获准，部分请求会迟到。
 	allow := func() circuitbreaker.Permit {
@@ -141,6 +143,9 @@ func TestCircuitBreaker(t *testing.T) {
 	record(stale, false)
 	record(next, false)
 	breakerState(t, a, id, "closed", 0)
+	if got := metricValue(t, m.Gatherer(), "hooklane_circuit_open_total"); got != 2 {
+		t.Fatalf("只有首次触发与失败探测应各计一次熔断，实际 %v", got)
+	}
 	// 给隔离窗口放入一个刚越过左边界的秒桶，状态查询不写入，下一次上报应清除它。
 	now, err := rdb.Time(ctx).Result()
 	if err != nil {
@@ -290,6 +295,11 @@ func TestCircuitBreakerFlow(t *testing.T) {
 		count("SELECT count(*) FROM event_deliveries WHERE status='retry_scheduled' AND retry_count=1") != 2 {
 		t.Fatal("恢复后请求或尝试数量错误")
 	}
+	c.checkWorkerMetric(t, "circuit_open_total", 1)
+	c.checkWorkerMetric(t, "delivery_deferred_total", 2, "reason", "circuit_open")
+	c.checkWorkerMetric(t, "retries_total", 2)
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 4)
+	c.checkWorkerMetric(t, "delivery_duration_seconds", 4)
 }
 
 // breakerSender 在实际发送和结果回写之间注入统计连接故障，不影响数据库和队列。

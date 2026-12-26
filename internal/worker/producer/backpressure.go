@@ -25,9 +25,11 @@ func (r *Relay) claimLimit(ctx context.Context) (int, error) {
 			return 0, nil
 		}
 		r.paused = false
+		r.metrics.SetPaused(false)
 		r.logger.Info("投递队列降至低水位，恢复领取", "pending", pending, "low", r.cfg.QueueLowWatermark)
 	} else if pending >= r.cfg.QueueHighWatermark {
 		r.paused = true
+		r.metrics.SetPaused(true)
 		r.logger.Info("投递队列达到高水位，暂停领取", "pending", pending, "high", r.cfg.QueueHighWatermark)
 		return 0, nil
 	}

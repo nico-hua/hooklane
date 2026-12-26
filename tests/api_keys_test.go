@@ -208,6 +208,7 @@ func (f orgFixture) apiKeyScope(t *testing.T) {
 // apiKeyEvents 验证外部入口的认证、输入限制、订阅路由以及同项目两把密钥和 JWT 共用的幂等约束。
 func (f orgFixture) apiKeyEvents(t *testing.T) {
 	ctx := t.Context()
+	f.router = newTestRouter(t, f.pool, f.key, f.secrets)
 	owner, org, project := f.endpointProject(ctx, t, "key-events@example.com")
 	base := projectBase(org, project)
 	sibling := createdID(t, f.call(ctx, "POST", orgPath+"/"+org+"/projects", owner.token, `{"name":"兄弟项目"}`))
@@ -259,6 +260,8 @@ func (f orgFixture) apiKeyEvents(t *testing.T) {
 	keyStatus(t, f.call(ctx, "POST", base+"/api-keys/"+first.ID+"/revoke", owner.token, ""), 204)
 	rejectedKey(t, sender.call(ctx, "POST", externalEvents, token, paidEvent))
 	eventResponse(t, sender.call(ctx, "POST", externalEvents, second, paidEvent), 200)
+	// 两个项目各产生一个事件，两个密钥和 JWT 共重放四次，冲突和被拒的请求均排除。
+	f.expectEventMetrics(t, 2, 4)
 }
 
 // blockedBackend 按 PostgreSQL 的实际锁等待关系定位后继事务，不用固定延时猜测执行进度。

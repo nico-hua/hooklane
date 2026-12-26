@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/redis/go-redis/v9"
@@ -42,6 +43,7 @@ func (c Config) Validate() error {
 
 // Recovery 由 Worker 持有，借用 PostgreSQL 连接池，独立持有只用于核查的 Redis 连接。
 type Recovery struct {
+	metrics    *metrics.Worker
 	pool       *pgxpool.Pool
 	deliveries *eventdeliveries.Service
 	redis      *redis.Client
@@ -67,6 +69,13 @@ func New(pool *pgxpool.Pool, cfg queue.Config, scan Config, logger *slog.Logger)
 		WriteTimeout: redisTimeout, PoolTimeout: redisTimeout,
 	})
 	return &Recovery{pool: pool, deliveries: eventdeliveries.NewService(pool), redis: client, cfg: scan, logger: logger}, nil
+}
+
+// WithMetrics 在扫描启动前为两种恢复流程注入同一组进程指标。
+func (r *Recovery) WithMetrics(m *metrics.Worker) *Recovery {
+	r.metrics = m
+	r.deliveries = r.deliveries.WithMetrics(m)
+	return r
 }
 
 // Close 在两个扫描循环都退出后由 Worker 关闭检查连接池。

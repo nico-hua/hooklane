@@ -20,6 +20,7 @@ import (
 )
 
 type config struct {
+	metricsAddr      string
 	secrets          *endpointsecrets.Service
 	db               postgres.Config
 	redis            queue.Config
@@ -140,6 +141,7 @@ func loadConfig() (config, error) {
 		}
 	}
 	return config{
+		metricsAddr:      envconfig.Or("WORKER_METRICS_ADDR", "127.0.0.1:9091"),
 		secrets:          secrets,
 		db:               db,
 		redis:            redisCfg,

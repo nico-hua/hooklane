@@ -13,6 +13,8 @@ elseif current[1] ~= 'closed' then
 end
 
 local success = ARGV[3] == '1'
+-- 只有本次脚本真正切换到 Open 时才上报一次，旧版本、重复探测及普通窗口样本均返回零。
+local opened = 0
 local width, minimum, threshold = tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
 -- 探测成功直接清空故障样本。失败探测计入窗口，同时重新开始完整冷却。
 if probe and success then
@@ -43,7 +45,8 @@ else
     if probe or (s + f >= minimum and f * 100 >= threshold * (s + f)) then
         redis.call('HSET', state, 'state', 'open', 'version', ARGV[8],
             'opened_at', now, 'open_until', now + tonumber(ARGV[7]), 'probe_token', '', 'probe_until', 0)
+        opened = 1
     end
 end
 redis.call('EXPIRE', state, ARGV[9])
-return 1
+return opened

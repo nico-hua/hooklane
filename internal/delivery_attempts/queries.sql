@@ -9,7 +9,7 @@ WHERE d.id = sqlc.arg(delivery_id) AND d.generation = sqlc.arg(generation)
   AND d.status = 'processing' AND d.lock_token = sqlc.arg(lock_token)
   AND d.locked_until > clock_timestamp()
 ON CONFLICT (delivery_id, generation) DO NOTHING
-RETURNING id;
+RETURNING id, attempt_number, started_at;
 
 -- name: HasAttempt :one
 -- 插入没有返回记录时，区分同代已执行和数据库意外跳过写入。
@@ -39,7 +39,8 @@ WITH interrupted AS MATERIALIZED (
     FROM interrupted AS i WHERE a.id = i.id
     RETURNING a.id
 )
-SELECT ((SELECT count(*) FROM interrupted) = (SELECT count(*) FROM changed))::boolean AS complete;
+SELECT (SELECT count(*) FROM interrupted)::bigint AS expected,
+       (SELECT count(*) FROM changed)::bigint AS updated;
 
 -- name: CountAttempts :one
 SELECT count(*) FROM delivery_attempts WHERE delivery_id = sqlc.arg(delivery_id);

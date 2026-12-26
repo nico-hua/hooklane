@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
 )
 
@@ -40,7 +41,7 @@ func TestRunHTTPExecutor(t *testing.T) {
 	}
 	closed := false
 	// 模拟初始化中途未取得可用执行器的情况。
-	err := run(ctx, logger, func(*eventdeliveries.Service, config) (consumer.Executor, func() error) {
+	err := run(ctx, logger, func(*eventdeliveries.Service, config, *metrics.Worker) (consumer.Executor, func() error) {
 		// 即使 Handler 构建失败，也应清理已经分配的资源。
 		return nil, func() error { closed = true; return nil }
 	})

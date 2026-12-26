@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
 )
@@ -53,6 +54,7 @@ type Publisher interface {
 
 // Relay 只负责领取和发布，连接池和发布客户端由启动进程持有。
 type Relay struct {
+	metrics          *metrics.Worker
 	queries          *repo.Queries
 	publisher        Publisher
 	cfg              Config
@@ -69,6 +71,12 @@ func NewRelay(pool *pgxpool.Pool, publisher Publisher, cfg Config, logger *slog.
 		return nil, err
 	}
 	return &Relay{queries: repo.New(pool), publisher: publisher, cfg: cfg, logger: logger, batch: make(chan struct{}, 1)}, nil
+}
+
+// WithMetrics 在启动前绑定当前进程的指标，已有游标和批次互斥状态不变。
+func (r *Relay) WithMetrics(m *metrics.Worker) *Relay {
+	r.metrics = m
+	return r
 }
 
 // Run 收到退出信号后立即取消领取，给已领取的任务五秒排空，最后等待所有发布协程退出。
@@ -198,6 +206,7 @@ func (r *Relay) publish(ctx context.Context, row repo.ClaimOutboxEventsRow) erro
 		logger.Warn("Outbox 租约已失效，放弃回写", "enqueued", sendErr == nil)
 		return errors.New("Outbox 租约已失效")
 	}
+	r.metrics.Publish(sendErr == nil)
 	if sendErr == nil {
 		logger.Info("Outbox 发布成功")
 	}

@@ -62,6 +62,7 @@ func lockExecution(ctx context.Context, tx pgx.Tx, lease Lease) (executionLock, 
 // StartExecution 在投递行锁内分配尝试序号。重复或失去执行权时返回 false，只有提交成功才允许发送。
 func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, bool, error) {
 	var item Execution
+	var attempt attemptrepo.StartAttemptRow
 	// 使用数据库当前关联关系和历史地址，忽略调用方传入的业务字段。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		locked, err := lockExecution(ctx, tx, lease)
@@ -78,7 +79,7 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 			return err
 		}
 		attempts := attemptrepo.New(tx)
-		attemptID, err := attempts.StartAttempt(ctx, attemptrepo.StartAttemptParams{
+		attempt, err = attempts.StartAttempt(ctx, attemptrepo.StartAttemptParams{
 			DeliveryID: id, Generation: lease.Generation, LockToken: lease.LockToken,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -96,7 +97,7 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 		}
 		item = Execution{
 			Secret:    snapshot,
-			AttemptID: attemptID, EventID: event.EventID.String(), EventType: event.EventType,
+			AttemptID: attempt.ID, EventID: event.EventID.String(), EventType: event.EventType,
 			TargetURL: event.TargetUrl, Data: event.Data, CreatedAt: event.CreatedAt.Time,
 		}
 		return nil
@@ -106,6 +107,10 @@ func (s *Service) StartExecution(ctx context.Context, lease Lease) (Execution, b
 	}
 	if err != nil {
 		return Execution{}, false, fmt.Errorf("准备投递尝试: %w", err)
+	}
+	// 延期与故障恢复可在首次尝试前推进代次。两个时间点都取数据库实际保存的值。
+	if attempt.AttemptNumber == 1 {
+		s.metrics.ObserveFirstAttempt(attempt.StartedAt.Time.Sub(item.CreatedAt))
 	}
 	return item, item.AttemptID.Valid, nil
 }
@@ -153,10 +158,18 @@ func (s *Service) FinishExecution(ctx context.Context, lease Lease, attemptID pg
 	if err != nil {
 		return false, fmt.Errorf("提交投递结果: %w", err)
 	}
+	// 只统计已提交的结果。本地拦截和密钥错误会结束尝试，但未进入 HTTP 客户端。
+	s.metrics.FinishAttempt(result.Status)
+	if result.HTTPDuration > 0 {
+		s.metrics.ObserveDeliveryHTTP(result.HTTPDuration)
+	}
 	if saved.NextRetryAt.Valid {
+		s.metrics.ScheduleRetry()
 		s.logger.InfoContext(ctx, "已安排投递重试", "delivery_id", lease.Delivery.ID,
 			"generation", lease.Generation, "retry_count", saved.RetryCount, "next_retry_at", saved.NextRetryAt.Time,
 			"reason", result.ErrorMessage, "http_status", result.HTTPStatusCode)
+	} else {
+		s.metrics.FinishDelivery(saved.Status)
 	}
 	return true, nil
 }

@@ -214,7 +214,7 @@ SET status = $1, lock_token = NULL, locked_until = NULL,
 WHERE id = $3 AND status = 'processing'
   AND generation = $4 AND lock_token = $5
   AND locked_until > clock_timestamp()
-RETURNING retry_count, next_retry_at
+RETURNING status, retry_count, next_retry_at
 `
 
 type FinishDeliveryParams struct {
@@ -226,6 +226,7 @@ type FinishDeliveryParams struct {
 }
 
 type FinishDeliveryRow struct {
+	Status      string
 	RetryCount  int32
 	NextRetryAt pgtype.Timestamptz
 }
@@ -240,7 +241,7 @@ func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) 
 		arg.LockToken,
 	)
 	var i FinishDeliveryRow
-	err := row.Scan(&i.RetryCount, &i.NextRetryAt)
+	err := row.Scan(&i.Status, &i.RetryCount, &i.NextRetryAt)
 	return i, err
 }
 

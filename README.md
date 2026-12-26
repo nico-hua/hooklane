@@ -34,27 +34,42 @@ Relay [按组织轮转领取](docs/架构设计.md#组织轮转和队列背压)�
 
 组织创建者可在项目详情的“API Keys”中为外部系统创建和撤销密钥。完整密钥仅在创建成功时展示一次。外部系统用项目密钥向 `POST /v1/events` 提交事件，和后台共享项目内的幂等键。参见[外部事件接入示例](docs/接口文档.md#外部事件接入)。
 
-后端使用 Go、Gin、pgx、sqlc 和 Asynq，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 启动 `web`、`server`、`worker`、`postgres` 和 `redis` 五个服务，其中 `server` 提供 HTTP API。
+后端使用 Go、Gin、pgx、sqlc 和 Asynq，前端使用 Vue 3、TypeScript 和 Vite。Docker Compose 部署 `web`、`server`、`worker`、`postgres`、`redis`、`prometheus` 和 `grafana`。Prometheus 每 15 秒采集 API 和 Worker 指标，Grafana 自动加载中文监控面板。
+
+第一次使用监控时，建议先读[可观测性实现说明](docs/可观测性实现.md)。文档用一个订单事件串起接入、排队、重试和投递终态，并给出可直接执行的 PromQL 查询。
 
 ## 快速开始
 
 启动 Docker Desktop，在仓库根目录打开 PowerShell。使用 Compose 运行时，宿主机无需安装 Go、Node.js 或 psql。
 
-**1. 准备配置。** 全新安装可运行以下命令，为数据库密码、JWT 密钥和端点加密主密钥分别生成随机值。重复执行会保留已有 `.env`。
+**1. 准备配置。** 新安装运行以下命令，分别生成数据库密码、JWT 密钥、端点加密主密钥和 Grafana 管理员密码。已有 `.env` 时，只补齐缺失或留空的 Grafana 密码，保留其他配置。命令不会输出密码。
 
 ```powershell
-if (!(Test-Path .env)) {
-    $config = Get-Content -Raw -Encoding UTF8 .env.example
-    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-    try {
-        foreach ($name in 'POSTGRES_PASSWORD', 'JWT_SIGNING_KEY', 'ENDPOINT_ENCRYPTION_KEY') {
-            $bytes = New-Object byte[] 32
-            $rng.GetBytes($bytes)
-            $config = $config.Replace("$name=", "$name=" + [Convert]::ToBase64String($bytes))
-        }
-        [IO.File]::WriteAllText((Join-Path $PWD '.env'), $config)
-    } finally { $rng.Dispose() }
+$path = Join-Path $PWD '.env'
+$names = @('GRAFANA_ADMIN_PASSWORD')
+if (Test-Path -LiteralPath $path) {
+    $lines = [IO.File]::ReadAllLines($path)
+} else {
+    $lines = [IO.File]::ReadAllLines((Join-Path $PWD '.env.example'))
+    $names += 'POSTGRES_PASSWORD', 'JWT_SIGNING_KEY', 'ENDPOINT_ENCRYPTION_KEY'
 }
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$changed = $false
+try {
+    foreach ($name in $names) {
+        if ($lines -match "^\s*$name\s*=\s*\S") { continue }
+        $bytes = New-Object byte[] 32
+        $rng.GetBytes($bytes)
+        $entry = "$name=" + [Convert]::ToBase64String($bytes)
+        if ($lines -match "^\s*$name\s*=\s*$") {
+            $lines = $lines -replace "^\s*$name\s*=\s*$", $entry
+        } else {
+            $lines += '', $entry
+        }
+        $changed = $true
+    }
+    if ($changed) { [IO.File]::WriteAllLines($path, $lines) }
+} finally { $rng.Dispose() }
 ```
 
 已有 `.env` 但必填项为空时，按[配置已有环境](docs/本地开发.md#配置已有环境)补齐。沿用旧 PostgreSQL 数据卷时，请保留原数据库凭据，并按[数据库升级步骤](docs/本地开发.md#初始化或升级数据库)应用新增的建表脚本。
@@ -71,7 +86,16 @@ docker compose ps
 (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/readyz).StatusCode
 ```
 
-Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`，API 就绪检查返回 `200`。Worker 没有 HTTP 端口，启动后也会发布历史积压任务，详见[配置和发布验证](docs/本地开发.md#运行和验证-outbox-relay)。打开 [Hooklane 登录页](http://127.0.0.1:3000) 注册账户，登录后即可在“我的组织”创建组织。API 默认地址为 `http://127.0.0.1:8080`。端口可在 `.env` 中调整，变量名见 [.env.example](.env.example)。
+API 就绪检查应返回 `200`。Worker 启动后也会发布历史积压任务，详见[配置和发布验证](docs/本地开发.md#运行和验证-outbox-relay)。以下地址使用 [.env.example](.env.example) 的默认端口。
+
+| 本机入口 | 用途 |
+| --- | --- |
+| [Hooklane 管理台](http://127.0.0.1:3000) | 注册、登录并创建组织 |
+| [API 指标](http://127.0.0.1:8080/metrics) | 查看 API 计数和耗时。Worker 的指标端口仅在容器网络内使用 |
+| [Prometheus 抓取目标](http://127.0.0.1:9090/targets) | 确认 `server` 和 `worker` 的状态均为 `UP` |
+| [Grafana 投递监控](http://127.0.0.1:3001/d/hooklane) | 首次使用 `admin` 和本地 `.env` 中的 `GRAFANA_ADMIN_PASSWORD` 登录，无需手动导入面板 |
+
+监控入口仅供内网使用。反向代理对外提供业务接口时只转发 `/v1/`，不要公开 `/metrics`。从 Phase 6.4 升级无需更改数据库，补齐密码并重建服务后即可[验证采集和面板](docs/本地开发.md#验证-prometheus-和-grafana)。
 
 ## 常用命令
 
@@ -85,7 +109,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | 运行 Go 常规测试 | `go test ./...` |
 | 配置好宿主机环境后启动 API | `go run ./cmd` |
 | 在 Windows 上构建 API | `go build -o "$env:TEMP/hooklane-api.exe" ./cmd` |
-| 停止并保留数据库和 Redis 数据卷 | `docker compose down` |
+| 停止并保留数据库、Redis 和监控数据卷 | `docker compose down` |
 
 ## 项目结构
 
@@ -120,6 +144,8 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/queue/` | API 与 Worker 共用的 Redis 配置、Worker 任务协议和队列重试上限 |
 | `internal/queue/inspection/` | 生产者与故障恢复共用的 Asynq Inspector 超时控制和任务内容核验 |
 | `internal/common/httpapi/` | 业务接口共享的 HTTP 请求解析、期限和错误响应 |
+| `internal/metrics/` | API 与 Worker 独立注册指标，记录请求、投递、延期和恢复情况 |
+| `monitoring/` | Prometheus 抓取配置、Grafana 数据源与中文 Dashboard |
 | `sql/schema/`、`sqlc.yaml` | 数据库建表脚本和各业务模块的 sqlc 配置 |
 | `tests/` | 使用真实 PostgreSQL 和 Redis 的 Go 集成测试 |
 | `web/` | Vue 前端和 Playwright 浏览器测试 |

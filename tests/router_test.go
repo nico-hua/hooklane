@@ -18,6 +18,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/endpoints"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/organisation_invites"
 	"github.com/nico-hua/hooklane/internal/organisation_members"
 	"github.com/nico-hua/hooklane/internal/organisations"
@@ -51,8 +52,10 @@ func routerWithBreaker(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *en
 	if err != nil {
 		t.Fatal(err)
 	}
+	telemetry := metrics.NewAPI()
 	return api.NewRouter(api.Dependencies{
 		Pool: pool, Logger: slog.New(slog.DiscardHandler), Auth: accounts,
+		Metrics:       telemetry,
 		Organisations: organisations.NewService(pool),
 		Members:       organisationmembers.NewService(pool),
 		Invites:       organisationinvites.NewService(pool),
@@ -60,7 +63,7 @@ func routerWithBreaker(t *testing.T, pool *pgxpool.Pool, key []byte, secrets *en
 		Endpoints:     endpoints.NewService(pool, secrets, reader),
 		Subscriptions: subscriptions.NewService(pool),
 		APIKeys:       apikeys.NewService(pool),
-		Events:        events.NewService(pool),
+		Events:        events.NewService(pool, telemetry),
 		Deliveries:    eventdeliveries.NewService(pool),
 	})
 }

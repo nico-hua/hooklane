@@ -91,15 +91,21 @@ WITH interrupted AS MATERIALIZED (
     FROM interrupted AS i WHERE a.id = i.id
     RETURNING a.id
 )
-SELECT ((SELECT count(*) FROM interrupted) = (SELECT count(*) FROM changed))::boolean AS complete
+SELECT (SELECT count(*) FROM interrupted)::bigint AS expected,
+       (SELECT count(*) FROM changed)::bigint AS updated
 `
 
+type InterruptAttemptsRow struct {
+	Expected int64
+	Updated  int64
+}
+
 // 只结束本次锁定的过期代次。尚未创建尝试允许跳过，存在的尝试必须全部更新。
-func (q *Queries) InterruptAttempts(ctx context.Context, deliveryIds []pgtype.UUID) (bool, error) {
+func (q *Queries) InterruptAttempts(ctx context.Context, deliveryIds []pgtype.UUID) (InterruptAttemptsRow, error) {
 	row := q.db.QueryRow(ctx, interruptAttempts, deliveryIds)
-	var complete bool
-	err := row.Scan(&complete)
-	return complete, err
+	var i InterruptAttemptsRow
+	err := row.Scan(&i.Expected, &i.Updated)
+	return i, err
 }
 
 const listAttempts = `-- name: ListAttempts :many
@@ -174,7 +180,7 @@ WHERE d.id = $1 AND d.generation = $2
   AND d.status = 'processing' AND d.lock_token = $3
   AND d.locked_until > clock_timestamp()
 ON CONFLICT (delivery_id, generation) DO NOTHING
-RETURNING id
+RETURNING id, attempt_number, started_at
 `
 
 type StartAttemptParams struct {
@@ -183,10 +189,16 @@ type StartAttemptParams struct {
 	LockToken  pgtype.UUID
 }
 
+type StartAttemptRow struct {
+	ID            pgtype.UUID
+	AttemptNumber int32
+	StartedAt     pgtype.Timestamptz
+}
+
 // 调用方已锁定投递和同代 Outbox，前一代未创建尝试时不占用序号。
-func (q *Queries) StartAttempt(ctx context.Context, arg StartAttemptParams) (pgtype.UUID, error) {
+func (q *Queries) StartAttempt(ctx context.Context, arg StartAttemptParams) (StartAttemptRow, error) {
 	row := q.db.QueryRow(ctx, startAttempt, arg.DeliveryID, arg.Generation, arg.LockToken)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i StartAttemptRow
+	err := row.Scan(&i.ID, &i.AttemptNumber, &i.StartedAt)
+	return i, err
 }

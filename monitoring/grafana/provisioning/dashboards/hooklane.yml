@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Hooklane
+    type: file
+    folder: Hooklane
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

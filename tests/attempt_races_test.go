@@ -31,7 +31,7 @@ func (s *attemptSender) Send(ctx context.Context, _ dispatcher.Request) dispatch
 			return dispatcher.Result{ErrorKind: "timeout", Uncertain: true}
 		}
 	}
-	return dispatcher.Result{StatusCode: 200, Duration: 12 * time.Millisecond}
+	return dispatcher.Result{StatusCode: 200, Duration: 12 * time.Millisecond, HTTPDuration: 10 * time.Millisecond}
 }
 
 // claimAttemptLease 按指定代次领取真实执行权，测试全程不依赖后台轮询。
@@ -58,7 +58,7 @@ func (c consumerFixture) expireAttemptLease(ctx context.Context, t *testing.T, l
 // recoverAttemptLease 通过恢复事务推进一代，再经 Relay 发布并领取同一投递的新任务。
 func (c consumerFixture) recoverAttemptLease(ctx context.Context, t *testing.T, old eventdeliveries.Lease) eventdeliveries.Lease {
 	t.Helper()
-	rows, err := eventdeliveries.NewService(c.pool).RecoverExpired(ctx, 1)
+	rows, err := eventdeliveries.NewService(c.pool).WithMetrics(c.workerMetrics).RecoverExpired(ctx, 1)
 	if err != nil || len(rows) != 1 || rows[0].DeliveryID.String() != old.Delivery.ID || rows[0].Generation != old.Generation+1 {
 		t.Fatalf("恢复未生成预期的新调度，错误 %v", err)
 	}
@@ -93,7 +93,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	first := c.claimAttemptLease(ctx, t, row.ID, row.DeliveryID, 1)
 	c.expireAttemptLease(ctx, t, first)
 	probe := &attemptSender{}
-	service := eventdeliveries.NewService(c.pool)
+	service := eventdeliveries.NewService(c.pool).WithMetrics(c.workerMetrics)
 	slots := c.testSlots(t)
 	if err := executor.New(service, probe, c.secrets, nil, nil, slots).Execute(ctx, first); err != nil || probe.calls.Load() != 0 {
 		t.Fatalf("过期租约不应发送请求，错误 %v", err)
@@ -121,6 +121,7 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	}
 
 	c.assertOpenAttempt(ctx, t, second, "published")
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 1)
 	if err := executor.New(service, probe, c.secrets, nil, nil, slots).Execute(ctx, second); err != nil || probe.calls.Load() != 0 {
 		t.Fatalf("同一执行权重复调用不应再次发送，错误 %v", err)
 	}
@@ -150,6 +151,12 @@ func TestAttemptRecoveryRace(t *testing.T) {
 	if err != nil || !intact {
 		t.Fatalf("未创建尝试的首代不应占用尝试序号，错误 %v", err)
 	}
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 1)
+	c.checkWorkerMetric(t, "recoveries_total", 2, "type", "processing")
+	c.checkWorkerMetric(t, "delivery_duration_seconds", 1)
+	c.checkWorkerMetric(t, "delivery_attempts_total", 1, "result", "unknown")
+	c.checkWorkerMetric(t, "delivery_attempts_total", 1, "result", "succeeded")
+	c.checkWorkerMetric(t, "deliveries_total", 1, "result", "succeeded")
 }
 
 // TestAttemptRollback 分别阻止尝试创建、成功结果提交和故障恢复，验证每次失败都不会留下部分写入。
@@ -160,13 +167,14 @@ func TestAttemptRollback(t *testing.T) {
 	row, _ := c.enqueueLeased(ctx, t, "attempt-rollback")
 	lease := c.claimAttemptLease(ctx, t, row.ID, row.DeliveryID, 1)
 	probe := &attemptSender{}
-	exec := executor.New(eventdeliveries.NewService(c.pool), probe, c.secrets, nil, nil, c.testSlots(t))
+	exec := executor.New(eventdeliveries.NewService(c.pool).WithMetrics(c.workerMetrics), probe, c.secrets, nil, nil, c.testSlots(t))
 	if _, err := c.pool.Exec(ctx, "ALTER TABLE delivery_attempts ADD CONSTRAINT reject_creation CHECK (status <> 'processing')"); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec.Execute(ctx, lease); err == nil || probe.calls.Load() != 0 {
 		t.Fatal("创建尝试失败必须返回错误且不能发出请求")
 	}
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 0)
 	if _, err := c.pool.Exec(ctx, `ALTER TABLE delivery_attempts DROP CONSTRAINT reject_creation;
 		ALTER TABLE outbox_events ADD CONSTRAINT reject_close CHECK (status <> 'closed')`); err != nil {
 		t.Fatal(err)
@@ -174,6 +182,10 @@ func TestAttemptRollback(t *testing.T) {
 	if err := exec.Execute(ctx, lease); err == nil || probe.calls.Load() != 1 {
 		t.Fatal("请求成功后关闭调度失败必须返回内部错误")
 	}
+	c.checkWorkerMetric(t, "delivery_first_attempt_delay_seconds", 1)
+	c.checkWorkerMetric(t, "deliveries_total", 0, "result", "succeeded")
+	c.checkWorkerMetric(t, "delivery_attempts_total", 0, "result", "succeeded")
+	c.checkWorkerMetric(t, "delivery_duration_seconds", 0)
 	c.assertOpenAttempt(ctx, t, lease, "leased")
 	if _, err := c.pool.Exec(ctx, "ALTER TABLE outbox_events DROP CONSTRAINT reject_close"); err != nil {
 		t.Fatal(err)

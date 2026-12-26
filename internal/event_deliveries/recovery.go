@@ -20,6 +20,7 @@ type Rescheduled struct {
 // RecoverExpired 在同一短事务内按批次关闭过期调度、回收执行权并生成下一代任务。
 func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled, error) {
 	var result []Rescheduled
+	var interrupted int64
 	// 每次写入都要覆盖全部锁定行，防止某条投递失去旧任务却没有获得新任务。
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		deliveries := repo.New(tx)
@@ -42,7 +43,8 @@ func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled,
 			params.LockTokens[i], params.Deadlines[i] = row.LockToken, row.LockedUntil
 		}
 
-		if err := deliveryattempts.Interrupt(ctx, tx, params.DeliveryIds); err != nil {
+		interrupted, err = deliveryattempts.Interrupt(ctx, tx, params.DeliveryIds)
+		if err != nil {
 			return err
 		}
 		n, err := outboxes.CloseOutboxes(ctx, oldIDs)
@@ -77,6 +79,13 @@ func (s *Service) RecoverExpired(ctx context.Context, limit int) ([]Rescheduled,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("回收过期执行租约: %w", err)
+	}
+	// 已领取但尚未开始尝试的投递只计恢复，不增加未知尝试数。
+	for range interrupted {
+		s.metrics.FinishAttempt("unknown")
+	}
+	for range result {
+		s.metrics.Recover("processing")
 	}
 	return result, nil
 }

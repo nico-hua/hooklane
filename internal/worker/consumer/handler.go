@@ -12,6 +12,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/queue"
 )
 
@@ -26,6 +27,13 @@ type Handler struct {
 	executor       Executor
 	lease, timeout time.Duration
 	logger         *slog.Logger
+	metrics        *metrics.Worker
+}
+
+// WithMetrics 返回绑定本进程活跃任务计数器的处理器副本。
+func (h Handler) WithMetrics(m *metrics.Worker) *Handler {
+	h.metrics = m
+	return &h
 }
 
 // ValidateConfig 检查单个 Worker 的消费并发与任务期限。
@@ -103,6 +111,9 @@ func (h *Handler) ProcessTask(ctx context.Context, task *asynq.Task) error {
 	}
 	switch result {
 	case eventdeliveries.Claimed:
+		// 只有取得有效租约才占用执行计数，提前退出或异常也要归还。
+		h.metrics.StartTask()
+		defer h.metrics.EndTask()
 		if ctx.Err() != nil || h.executor.Execute(ctx, lease) != nil {
 			log.Error("投递执行未完成，保留租约等待恢复")
 			return fmt.Errorf("执行中断，等待恢复: %w", asynq.SkipRetry)

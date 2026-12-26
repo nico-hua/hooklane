@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/consumer"
@@ -61,13 +62,23 @@ func (p *consumerProbe) next(ctx context.Context, t *testing.T) eventdeliveries.
 
 type consumerFixture struct {
 	orgFixture
-	cfg        queue.Config
-	client     *producer.Client
-	inspector  *asynq.Inspector
-	relay      *producer.Relay
-	owner      orgAccount
-	base       string
-	signingKey []byte
+	cfg           queue.Config
+	client        *producer.Client
+	inspector     *asynq.Inspector
+	relay         *producer.Relay
+	owner         orgAccount
+	base          string
+	signingKey    []byte
+	workerMetrics *metrics.Worker
+}
+
+// checkWorkerMetric 读取进程注册表，核对真实任务产生的计数、活跃量或直方图样本数。
+func (c consumerFixture) checkWorkerMetric(t *testing.T, name string, want float64, labels ...string) {
+	t.Helper()
+	got := metricValue(t, c.workerMetrics.Gatherer(), "hooklane_"+name, labels...)
+	if got != want {
+		t.Errorf("指标 %s%v 期望 %v，实际 %v", name, labels, want, got)
+	}
 }
 
 // newConsumerFixture 为消费和恢复测试创建隔离的数据库、队列和订阅，每次提交只生成一条投递。
@@ -97,7 +108,7 @@ func newConsumerFixture(t *testing.T) consumerFixture {
 	id := createdID(t, response)
 	key := readSigningKey(t, response)
 	createdID(t, f.call(t.Context(), "POST", base+"/endpoints/"+id+"/subscription", owner.token, allEvents))
-	return consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base, key}
+	return consumerFixture{f, cfg, client, asynq.NewInspectorFromRedisClient(admin), relay, owner, base, key, metrics.NewWorker()}
 }
 
 // TestConsumer 仅使用临时 PostgreSQL 和 Redis，依次验证真实的发布、消费、重试和排空流程。
@@ -123,7 +134,7 @@ func (c consumerFixture) startConsumer(t *testing.T, pool *pgxpool.Pool, timeout
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := consumer.NewServer(c.cfg, 2, timeout, handler)
+	server, err := consumer.NewServer(c.cfg, 2, timeout, handler.WithMetrics(c.workerMetrics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +208,7 @@ func (c consumerFixture) beforeConfirmation(t *testing.T) {
 	row, task := c.enqueueLeased(ctx, t, "consumer-leased")
 	_, probe, resume := c.startConsumer(t, c.pool, 15*time.Second)
 	lease := probe.next(ctx, t)
+	c.checkWorkerMetric(t, "worker_active", 1)
 	if lease.Delivery.ID != task.DeliveryID || lease.Delivery.TargetURL != endpointURL ||
 		lease.Generation != 1 || !lease.LockToken.Valid || lease.LockToken == row.LockToken {
 		t.Fatal("执行器收到的投递快照、代次或执行令牌不正确")
@@ -220,6 +232,7 @@ func (c consumerFixture) beforeConfirmation(t *testing.T) {
 	if probe.finished.Load() != 1 {
 		t.Fatal("重复消费不应再次调用执行器")
 	}
+	c.checkWorkerMetric(t, "worker_active", 0)
 }
 
 // concurrentRelay 让两个后台组件同时运行，确认停止发布不会取消已经交给消费者的执行权。

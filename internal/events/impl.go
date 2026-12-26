@@ -18,6 +18,7 @@ import (
 	"github.com/nico-hua/hooklane/internal/common/eventtype"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/events/repo"
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/outbox"
 	projectrepo "github.com/nico-hua/hooklane/internal/projects/repo"
 	subscriptionrepo "github.com/nico-hua/hooklane/internal/subscriptions/repo"
@@ -32,12 +33,13 @@ var (
 
 // Service 负责项目内事件的接入、路由与读取。
 type Service struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	metrics *metrics.API
 }
 
-// NewService 使用进程持有的连接池创建事件服务，连接池由进程关闭。
-func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool}
+// NewService 复用进程持有的连接池和 API 指标，连接池由进程关闭。
+func NewService(pool *pgxpool.Pool, telemetry *metrics.API) *Service {
+	return &Service{pool: pool, metrics: telemetry}
 }
 
 // Summary 是创建、幂等重放和列表共用的路由摘要。
@@ -170,6 +172,7 @@ func (s *Service) create(ctx context.Context, writer eventWriter, key string, bo
 	if err != nil {
 		return Summary{}, false, err
 	}
+	s.metrics.RecordEvent(created)
 	return item, created, nil
 }
 

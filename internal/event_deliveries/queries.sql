@@ -70,7 +70,7 @@ SET status = sqlc.arg(final_status), lock_token = NULL, locked_until = NULL,
 WHERE id = sqlc.arg(delivery_id) AND status = 'processing'
   AND generation = sqlc.arg(generation) AND lock_token = sqlc.arg(lock_token)
   AND locked_until > clock_timestamp()
-RETURNING retry_count, next_retry_at;
+RETURNING status, retry_count, next_retry_at;
 
 -- name: DeferDelivery :one
 -- 等待发布行锁后重新核对实时租约。只允许尚未开始尝试的当前代次推迟执行。

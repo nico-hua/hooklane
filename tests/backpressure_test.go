@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/nico-hua/hooklane/internal/queue"
 	"github.com/nico-hua/hooklane/internal/worker/producer"
 )
@@ -27,6 +28,8 @@ func TestRelayBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m := metrics.NewWorker()
+	relay.WithMetrics(m)
 	for i := range 7 {
 		c.createTask(ctx, t, fmt.Sprintf("watermark-%d", i))
 	}
@@ -67,6 +70,9 @@ func TestRelayBackpressure(t *testing.T) {
 	run(1)
 	run(0)
 	check(3)
+	if metricValue(t, m.Gatherer(), "hooklane_relay_paused") != 1 || metricValue(t, m.Gatherer(), "hooklane_backpressure_total") != 1 || metricValue(t, m.Gatherer(), "hooklane_outbox_publish_total", "result", "success") != 4 {
+		t.Fatal("触发背压后的状态或发布计数错误")
+	}
 	tasks, err := c.inspector.ListPendingTasks(queue.QueueName)
 	if err != nil || len(tasks) != 4 {
 		t.Fatalf("高水位队列应有四条任务，实际 %d，错误 %v", len(tasks), err)
@@ -76,6 +82,9 @@ func TestRelayBackpressure(t *testing.T) {
 	}
 	run(0)
 	check(3)
+	if metricValue(t, m.Gatherer(), "hooklane_backpressure_total") != 1 {
+		t.Fatal("暂停期间不应重复统计背压")
+	}
 	// 归档不减少队列总大小，但 Pending 恰好降至低水位，后台循环应再次填满两个名额。
 	if err := c.inspector.ArchiveTask(queue.QueueName, tasks[1].ID); err != nil {
 		t.Fatal(err)
@@ -111,6 +120,9 @@ func TestRelayBackpressure(t *testing.T) {
 	stop()
 	<-done
 	check(1)
+	if metricValue(t, m.Gatherer(), "hooklane_outbox_publish_total", "result", "success") != 6 {
+		t.Fatal("低水位恢复后的确认计数错误")
+	}
 	var published int
 	if err := c.pool.QueryRow(ctx, "SELECT count(*) FROM outbox_events WHERE status='published' AND publish_attempts=1").Scan(&published); err != nil || published != 6 {
 		t.Fatalf("预期六条任务完成发布并各自只领取一次，实际 %d，错误 %v", published, err)

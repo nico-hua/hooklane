@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nico-hua/hooklane/internal/metrics"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -49,7 +50,14 @@ func NewReader(client *redis.Client) Reader {
 // Breaker 与同进程的限流器共用 Redis，策略在 Worker 启动时校验。
 type Breaker struct {
 	Reader
-	cfg Config
+	cfg     Config
+	metrics *metrics.Worker
+}
+
+// WithMetrics 返回绑定进程指标的熔断器副本，底层仍然共享 Redis 连接池。
+func (b Breaker) WithMetrics(m *metrics.Worker) *Breaker {
+	b.metrics = m
+	return &b
 }
 
 // New 创建熔断器，连接池由进程关闭。
@@ -115,9 +123,13 @@ func (b *Breaker) Record(ctx context.Context, p Permit, success bool) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	return recordScript.Run(ctx, b.client, keys(p.endpointID), p.version, p.token, success,
+	opened, err := recordScript.Run(ctx, b.client, keys(p.endpointID), p.version, p.token, success,
 		int(b.cfg.Window/time.Second), b.cfg.MinRequests, b.cfg.FailureThreshold, b.cfg.OpenDuration.Milliseconds(),
-		rand.Text(), stateTTL).Err()
+		rand.Text(), stateTTL).Int()
+	if err == nil && opened == 1 {
+		b.metrics.CircuitOpened()
+	}
+	return err
 }
 
 // Release 归还未产生有效样本的探测资格，旧令牌无法释放后继 Worker 的探测。

@@ -28,7 +28,8 @@
 ## 3. 项目结构与职责
 
 - `cmd/main.go` 负责配置、服务装配、HTTP 监听和优雅停机，以 `go run ./cmd` 启动。PostgreSQL 连接池的实现位于 `database/postgres/`，由进程持有并关闭。
-- 以 `go run ./cmd/worker` 启动 Worker。`cmd/worker/` 负责读取配置、装配组件和优雅停机。Worker 和 API 共用 `internal/common/envconfig/` 的数据库配置读取逻辑，各自持有连接池。默认只启动 Relay，启用消费者必须装配执行器。
+- 以 `go run ./cmd/worker` 启动 Worker。`cmd/worker/` 负责读取配置、装配组件和优雅停机。Worker 和 API 共用 `internal/common/envconfig/` 的数据库配置读取逻辑，各自持有连接池。默认启动 Relay 和内部指标服务，启用消费者必须装配执行器。
+- `internal/metrics/` 管理各进程独立的 Prometheus 注册表，通过依赖注入共享。自定义指标使用 `hooklane_` 前缀，标签只用路由模板和有限分类，禁止资源 ID、URL 及敏感信息。数据库相关计数在提交后更新，积压定时采样，抓取时只读内存。更新指标时同步检查 `monitoring/` 下的抓取配置和 Grafana 面板，共享积压跨副本取 `max`。
 - `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client。先在事务外检查队列 Pending 水位，再按组织轮转领取，游标按已提交的领取顺序推进，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。生产者和消费者共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
 - `internal/event_deliveries/retry.go` 维护 HTTP 业务重试策略和到期换代事务。仅在结果事务安排新重试时增加 `retry_count`。随消费者运行的 `internal/worker/retry/` 扫描已有排期，即使关闭新重试也要处理已排期任务。调度和 Recovery 仅在数据库内推进代次、创建 Outbox，发布由 Relay 负责。
 - `internal/worker/recovery/` 默认关闭，分别扫描已发布但仍待领取的投递和执行租约已过期的投递。事务外核验 Redis，事务内先锁投递再锁 Outbox。任务丢失时重置同代 Outbox，执行租约过期时原子关闭旧代、推进投递代次并创建新任务。恢复后统一由 Relay 发布。

@@ -30,11 +30,12 @@ type Request struct {
 
 // Result 只返回可持久化的摘要。未收到响应时状态码为零，无法确定对方是否收到时标记 Uncertain。
 type Result struct {
-	StatusCode int
-	Body       string
-	ErrorKind  string
-	Duration   time.Duration
-	Uncertain  bool
+	StatusCode   int
+	Body         string
+	ErrorKind    string
+	Duration     time.Duration
+	HTTPDuration time.Duration
+	Uncertain    bool
 }
 
 // Dispatcher 在并发投递间复用客户端，各请求独立限制解析、连接及收发的总耗时。
@@ -84,6 +85,9 @@ func (d *Dispatcher) Send(ctx context.Context, input Request) (result Result) {
 		WroteHeaders: func() { written.Store(true) },
 	}
 	ctx = httptrace.WithClientTrace(context.WithValue(ctx, addressKey{}, ip), trace)
+	httpStarted := time.Now()
+	// 只计入发起 HTTP 调用至响应关闭的耗时，保留原有尝试总耗时用于持久化。
+	defer func() { result.HTTPDuration = time.Since(httpStarted) }()
 	resp, err := d.client.Do(req.WithContext(ctx))
 	if err != nil {
 		return failure(ctx, err, written.Load())

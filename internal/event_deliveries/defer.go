@@ -102,6 +102,7 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 	if err != nil {
 		return fmt.Errorf("推迟端点投递: %w", err)
 	}
+	s.metrics.DeferDelivery(string(reason))
 	s.logger.InfoContext(ctx, "端点投递已推迟", "reason", reason, "organisation_id", lease.OrganisationID, "endpoint_id", lease.Delivery.EndpointID,
 		"delivery_id", lease.Delivery.ID, "generation", lease.Generation, "next_generation", lease.Generation+1, "delay", delay)
 	return nil

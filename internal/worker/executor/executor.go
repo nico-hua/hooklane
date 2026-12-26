@@ -163,7 +163,8 @@ func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Leas
 // outcome 只将确定的 2xx 记为成功，发出请求后丢失响应时不能断言对方未处理。
 func outcome(response dispatcher.Result) deliveryattempts.Result {
 	result := deliveryattempts.Result{
-		Status: "failed", HTTPStatusCode: response.StatusCode, Duration: response.Duration,
+		Status: "failed", HTTPStatusCode: response.StatusCode,
+		Duration: response.Duration, HTTPDuration: response.HTTPDuration,
 		ResponseBody: response.Body, ErrorMessage: response.ErrorKind,
 	}
 	switch {

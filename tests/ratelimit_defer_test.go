@@ -29,7 +29,7 @@ func TestRateLimitDeferral(t *testing.T) {
 	if lease.RateLimit != 1 || lease.RateLimitBurst != 1 {
 		t.Fatal("领取未获得最新限流配置")
 	}
-	service := eventdeliveries.NewService(c.pool)
+	service := eventdeliveries.NewService(c.pool).WithMetrics(c.workerMetrics)
 	probe := &attemptSender{}
 	// 只有限流连接不可用，临时 Asynq 仍运行在独立 Redis 容器中。
 	unavailable := ratelimit.New(testBucketClient(t, "127.0.0.1:1"))
@@ -86,6 +86,9 @@ func TestRateLimitDeferral(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.checkDelayed(t, recovered, 0, 0)
+	// 两次不可用延期已提交，写入失败、假令牌、重复提交及过期租约均不计数。
+	c.checkWorkerMetric(t, "delivery_deferred_total", 2, "reason", "limiter_unavailable")
+	c.checkWorkerMetric(t, "delivery_deferred_total", 0, "reason", "rate_limited")
 }
 
 // checkDelayed 验证被限流的一代没有新增执行尝试、没有消耗预算，旧任务已关闭且新任务有延迟。

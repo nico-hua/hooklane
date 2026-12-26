@@ -18,6 +18,7 @@ type Result struct {
 	ResponseBody   string
 	ErrorMessage   string
 	Duration       time.Duration
+	HTTPDuration   time.Duration
 }
 
 // Finish 仅允许结束本次投递仍在执行的尝试，调用方必须先锁定投递和同代 Outbox。
@@ -38,16 +39,16 @@ func Finish(ctx context.Context, tx pgx.Tx, id, deliveryID pgtype.UUID, generati
 	return nil
 }
 
-// Interrupt 在恢复事务推进代次前，将已经开始但未留下结果的尝试标为未知。
-func Interrupt(ctx context.Context, tx pgx.Tx, ids []pgtype.UUID) error {
-	complete, err := repo.New(tx).InterruptAttempts(ctx, ids)
+// Interrupt 在恢复事务推进代次前，将已有尝试标为未知，返回实际结束的尝试数供提交后统计。
+func Interrupt(ctx context.Context, tx pgx.Tx, ids []pgtype.UUID) (int64, error) {
+	count, err := repo.New(tx).InterruptAttempts(ctx, ids)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !complete {
-		return errors.New("未完整记录中断的投递尝试")
+	if count.Expected != count.Updated {
+		return 0, errors.New("未完整记录中断的投递尝试")
 	}
-	return nil
+	return count.Updated, nil
 }
 
 // Attempt 仅公开已脱敏的执行记录，可空字段保留未收到响应或尚未完成的语义。

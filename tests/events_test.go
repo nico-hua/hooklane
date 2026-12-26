@@ -164,9 +164,25 @@ func (f orgFixture) eventRouting(t *testing.T) {
 	}
 }
 
+// expectEventMetrics 通过生产路由匿名抓取指标，核对本次测试独立注册表里的两类接入计数。
+func (f orgFixture) expectEventMetrics(t *testing.T, created, duplicates int) {
+	t.Helper()
+	rec := f.call(t.Context(), "GET", "/metrics", "", "")
+	expectOrgStatus(t, rec, 200, "")
+	for _, sample := range []string{
+		fmt.Sprintf("hooklane_events_total %d", created),
+		fmt.Sprintf("hooklane_event_duplicates_total %d", duplicates),
+	} {
+		if !strings.Contains(rec.Body.String(), "\n"+sample+"\n") {
+			t.Errorf("接入指标未匹配 %s", sample)
+		}
+	}
+}
+
 // eventRollbackAndConcurrency 分别强制投递和 Outbox 写入失败，再并发重试同一幂等键，检查事务原子性和数据库约束。
 func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 	ctx := t.Context()
+	f.router = newTestRouter(t, f.pool, f.key, f.secrets)
 	owner, org, project := f.endpointProject(ctx, t, "event-rollback@example.com")
 	base := projectBase(org, project)
 	path := base + "/events"
@@ -215,6 +231,7 @@ func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 	checkCounts(0, 0)
 	sender.skipLastOutbox(ctx, t, path, owner.token)
 	checkCounts(0, 0)
+	f.expectEventMetrics(t, 0, 0)
 	results := sender.competingPosts(ctx, [2]string{path, path}, owner.token, paidEvent)
 	if results[1].Code == 202 {
 		results[0], results[1] = results[1], results[0]
@@ -225,6 +242,7 @@ func (f orgFixture) eventRollbackAndConcurrency(t *testing.T) {
 		t.Fatalf("并发请求未共享同一份完整路由结果：%+v，%+v", event, replay)
 	}
 	checkCounts(1, 501)
+	f.expectEventMetrics(t, 1, 1)
 	f.initialOutbox(ctx, t, event)
 	for _, page := range []struct {
 		query string

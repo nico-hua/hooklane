@@ -15,7 +15,7 @@ import (
 func workerEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "ENDPOINT_ENCRYPTION_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
+		"WORKER_METRICS_ADDR", "POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "ENDPOINT_ENCRYPTION_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
 		"OUTBOX_QUEUE_HIGH_WATERMARK", "OUTBOX_QUEUE_LOW_WATERMARK",
@@ -64,6 +64,9 @@ func TestLoadConfig(t *testing.T) {
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.metricsAddr != "127.0.0.1:9091" {
+		t.Fatal("指标默认地址必须仅供本地访问")
 	}
 	if cfg.db.Host != "127.0.0.1" || cfg.db.Port != 5432 || cfg.db.Password != "test-only" ||
 		cfg.redis.Addr != "localhost:6379" || cfg.redis.DB != 0 || cfg.redis.Password != "" {
@@ -118,6 +121,9 @@ func TestLoadConfig(t *testing.T) {
 	cfg, err = loadConfig()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.metricsAddr != "127.0.0.1:9091" {
+		t.Fatal("指标默认地址必须仅供本地访问")
 	}
 	if cfg.db.Host != "postgres" || cfg.db.Port != 5433 ||
 		cfg.redis.Addr != "redis:6379" || cfg.redis.DB != 2 || cfg.redis.Password != " test-only " {
