@@ -53,6 +53,8 @@ services:
       OUTBOX_LEASE_DURATION: ${OUTBOX_LEASE_DURATION:-30s}
       OUTBOX_PUBLISH_CONCURRENCY: ${OUTBOX_PUBLISH_CONCURRENCY:-5}
       OUTBOX_PUBLISH_TIMEOUT: ${OUTBOX_PUBLISH_TIMEOUT:-3s}
+      OUTBOX_QUEUE_HIGH_WATERMARK: ${OUTBOX_QUEUE_HIGH_WATERMARK:-200}
+      OUTBOX_QUEUE_LOW_WATERMARK: ${OUTBOX_QUEUE_LOW_WATERMARK:-100}
       OUTBOX_RELAY_ENABLED: ${OUTBOX_RELAY_ENABLED:-true}
       ENDPOINT_ENCRYPTION_KEY: ${ENDPOINT_ENCRYPTION_KEY:-}
       DELIVERY_CONSUMER_ENABLED: ${DELIVERY_CONSUMER_ENABLED:-false}
@@ -103,6 +105,7 @@ services:
       - ./sql/schema/endpoint_rate_limits.sql:/docker-entrypoint-initdb.d/140-endpoint_rate_limits.sql:ro
       - ./sql/schema/endpoint_circuit_breaker.sql:/docker-entrypoint-initdb.d/150-endpoint_circuit_breaker.sql:ro
       - ./sql/schema/endpoint_concurrency.sql:/docker-entrypoint-initdb.d/160-endpoint_concurrency.sql:ro
+      - ./sql/schema/outbox_scheduling.sql:/docker-entrypoint-initdb.d/170-outbox_scheduling.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

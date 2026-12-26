@@ -70,6 +70,14 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("OUTBOX_PUBLISH_TIMEOUT 必须是有效时长")
 	}
+	relay.QueueHighWatermark, err = strconv.Atoi(envconfig.Or("OUTBOX_QUEUE_HIGH_WATERMARK", "200"))
+	if err != nil {
+		return config{}, errors.New("OUTBOX_QUEUE_HIGH_WATERMARK 必须是整数")
+	}
+	relay.QueueLowWatermark, err = strconv.Atoi(envconfig.Or("OUTBOX_QUEUE_LOW_WATERMARK", "100"))
+	if err != nil {
+		return config{}, errors.New("OUTBOX_QUEUE_LOW_WATERMARK 必须是整数")
+	}
 	if err := relay.Validate(); err != nil {
 		return config{}, err
 	}

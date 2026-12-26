@@ -59,6 +59,7 @@ func TestRelayPublication(t *testing.T) {
 	defer cancel()
 	cfg := producer.Config{
 		PollInterval: time.Second, BatchSize: 3, PublishConcurrency: 3,
+		QueueHighWatermark: 200, QueueLowWatermark: 100,
 		LeaseDuration: 30 * time.Second, PublishTimeout: 3 * time.Second,
 	}
 	client := producer.NewClient(queue.Config{Addr: admin.Options().Addr}, cfg.PublishTimeout)

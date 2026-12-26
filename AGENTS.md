@@ -29,7 +29,7 @@
 
 - `cmd/main.go` 负责配置、服务装配、HTTP 监听和优雅停机，以 `go run ./cmd` 启动。PostgreSQL 连接池的实现位于 `database/postgres/`，由进程持有并关闭。
 - 以 `go run ./cmd/worker` 启动 Worker。`cmd/worker/` 负责读取配置、装配组件和优雅停机。Worker 和 API 共用 `internal/common/envconfig/` 的数据库配置读取逻辑，各自持有连接池。默认只启动 Relay，启用消费者必须装配执行器。
-- `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。生产者和消费者共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
+- `internal/worker/producer/` 负责 Outbox Relay 和 Asynq Client。先在事务外检查队列 Pending 水位，再按组织轮转领取，游标按已提交的领取顺序推进，领取事务提交后才入队。`internal/worker/consumer/` 负责 Asynq Server、任务校验和执行器交接，调用 `internal/event_deliveries/` 领取执行租约。生产者和消费者共用 `internal/queue/` 的 Redis 配置和任务协议。业务模块不依赖 Worker 实现。
 - `internal/event_deliveries/retry.go` 维护 HTTP 业务重试策略和到期换代事务。仅在结果事务安排新重试时增加 `retry_count`。随消费者运行的 `internal/worker/retry/` 扫描已有排期，即使关闭新重试也要处理已排期任务。调度和 Recovery 仅在数据库内推进代次、创建 Outbox，发布由 Relay 负责。
 - `internal/worker/recovery/` 默认关闭，分别扫描已发布但仍待领取的投递和执行租约已过期的投递。事务外核验 Redis，事务内先锁投递再锁 Outbox。任务丢失时重置同代 Outbox，执行租约过期时原子关闭旧代、推进投递代次并创建新任务。恢复后统一由 Relay 发布。
 - `internal/circuitbreaker/` 在执行器限流前按端点检查熔断。所有消费者共享 Redis 时间窗口和半开探测租约。熔断拒绝复用延期事务。投递结果提交后才能上报有效样本，统计故障不能触发重复投递。只读状态查询先验证端点归属。
@@ -40,7 +40,7 @@
 - `internal/` 下的 `users/`、`organisations/`、`organisation_members/`、`organisation_invites/`、`projects/`、`endpoints/`、`subscriptions/`、`api_keys/`、`events/`、`event_deliveries/` 各自以 `impl.go` 承载用例，在同目录的 `queries.sql` 维护命名查询。用户认证与健康检查分别归 `internal/auth/`、`internal/health/`，共享 HTTP 协议代码归 `internal/common/httpapi/`。
 - 按 `sqlc.yaml` 的配置从 `sql/schema/` 与模块查询生成各自的 `repo/`。使用固定版本的 [sqlc 生成命令](docs/本地开发.md#重新生成-sqlc-查询)。跨模块写入由发起用例持有事务，各模块 repo 绑定同一 `pgx.Tx`。
 - `internal/endpoint_secrets/` 在端点事务中写入加密密钥。投递保存密钥 ID 快照，只有空引用允许无签名发送。执行器在尝试提交后解密，`internal/dispatcher/` 按实际请求字节签名。禁止把密钥放入普通响应、队列、尝试记录或日志。
-- `internal/outbox/` 在事件创建事务内按投递 ID 写入首代任务，维护任务领取、发布确认和释放租约的 SQL。事件服务持有事务，投递和 Outbox 模块使用同一个 `pgx.Tx`。幂等重放直接读取历史结果。
+- `internal/outbox/` 在事件创建事务内按投递 ID 写入首代任务，从投递关联的事件和项目推导组织 ID，后续代次保留归属，维护任务领取、发布确认和释放租约的 SQL。事件服务持有事务，投递和 Outbox 模块使用同一个 `pgx.Tx`。幂等重放直接读取历史结果。
 - 单元测试与被测代码同包或相邻放置。跨模块集成测试和端到端测试可集中在 `tests/`。
 - Handler 负责协议解析、参数校验和响应映射；Service 负责用例编排和事务边界；数据访问层负责 SQL 执行与结果映射。业务模块不依赖 Gin 的请求对象。
 - 使用构造函数显式传入依赖。接口由使用方按需定义，保持小而明确。只有出现真实复用或替换需求时才增加抽象。

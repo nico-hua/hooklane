@@ -19,6 +19,11 @@ type gatedPublisher struct {
 	resume  chan struct{}
 }
 
+// Pending 在排空测试中持续报告空队列，让在途发布只受测试闸门控制。
+func (p gatedPublisher) Pending(ctx context.Context) (int, error) {
+	return 0, ctx.Err()
+}
+
 // Enqueue 通知测试任务已进入发布阶段，等待人工放行或 Relay 取消。
 func (p gatedPublisher) Enqueue(ctx context.Context, task queue.Task) error {
 	select {
@@ -47,7 +52,10 @@ func TestRelayDrain(t *testing.T) {
 	}
 	eventResponse(t, f.withIdempotencyKey("drain").call(ctx, "POST", base+"/events", owner.token, paidEvent), 202)
 	gate := gatedPublisher{started: make(chan queue.Task), resume: make(chan struct{})}
-	cfg := producer.Config{BatchSize: 50, PublishConcurrency: 2, PublishTimeout: 15 * time.Second, LeaseDuration: time.Minute, PollInterval: time.Second}
+	cfg := producer.Config{
+		BatchSize: 50, PublishConcurrency: 2, PublishTimeout: 15 * time.Second,
+		LeaseDuration: time.Minute, PollInterval: time.Second, QueueHighWatermark: 200, QueueLowWatermark: 100,
+	}
 	relay, err := producer.NewRelay(f.pool, gate, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

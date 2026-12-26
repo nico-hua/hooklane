@@ -12,6 +12,61 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// TestOutboxSchedulingUpgrade 通过旧版建表脚本模拟已有卷，核对归属回填和重复升级时的租约保留。
+func TestOutboxSchedulingUpgrade(t *testing.T) {
+	f := newOrgFixture(t)
+	ctx := t.Context()
+	for _, email := range []string{"one@example.com", "two@example.com"} {
+		user, org, project := f.endpointProject(ctx, t, email)
+		base := projectBase(org, project)
+		f.subscribedEndpoint(ctx, t, base, user.token, newEndpoint, allEvents)
+		eventResponse(t, f.withIdempotencyKey("upgrade").call(ctx, "POST", base+"/events", user.token, paidEvent), 202)
+	}
+	conn, err := pgx.ConnectConfig(ctx, f.pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal("无法连接临时数据库")
+	}
+	defer conn.Close(ctx)
+	// 只在新命名空间建立旧版 Outbox，投递、事件和项目沿用真实请求产生的关联。
+	if _, err := conn.Exec(ctx, `CREATE SCHEMA old_relay; SET search_path TO old_relay, public`); err != nil {
+		t.Fatal(err)
+	}
+	// 每个脚本自行管理迁移事务。
+	apply := func(name string) {
+		t.Helper()
+		sql, err := os.ReadFile(filepath.Join("..", "sql", "schema", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("outbox_events.sql")
+	if _, err := conn.Exec(ctx, `UPDATE old_relay.outbox_events SET status='leased',lock_token=gen_random_uuid(),
+		locked_until=now()+interval '1 minute', publish_attempts=2;
+		CREATE TEMP TABLE saved AS SELECT * FROM old_relay.outbox_events`); err != nil {
+		t.Fatal(err)
+	}
+	apply("outbox_scheduling.sql")
+	apply("outbox_scheduling.sql")
+	// 在升级后的表上模拟旧程序仅指定投递和代次，检查兼容写入路径。
+	if _, err := conn.Exec(ctx, `INSERT INTO outbox_events (delivery_id,generation)
+		SELECT delivery_id, 2 FROM saved`); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	err = conn.QueryRow(ctx, `SELECT count(*)=4 AND count(DISTINCT o.organisation_id)=2
+		AND bool_and(o.organisation_id=p.organisation_id)
+		AND count(*) FILTER (WHERE o.generation=1 AND (to_jsonb(o)-'organisation_id')=to_jsonb(s))=2
+		FROM outbox_events o JOIN saved s ON s.delivery_id=o.delivery_id
+		JOIN event_deliveries d ON d.id=o.delivery_id
+		JOIN events e ON e.id=d.event_id JOIN projects p ON p.id=e.project_id`).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("组织归属或历史发布记录不符 %v", err)
+	}
+}
+
 // outboxBackfill 在独立命名空间重放升级脚本，验证历史投递的筛选、发布进度保留与调度代次约束。
 func (f orgFixture) outboxBackfill(t *testing.T) {
 	ctx := t.Context()

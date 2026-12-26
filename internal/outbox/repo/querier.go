@@ -11,7 +11,8 @@ import (
 )
 
 type Querier interface {
-	// 两类到期任务共用一个领取上限，其他实例已锁定的行留给其当前事务处理。
+	// 每步只锁下一个组织最早到期的一条任务，越过末尾再从头开始。
+	// 同一事务可以再次锁住自己的行，因此显式排除本批已选 ID。递归深度受发布并发上限约束。
 	ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error)
 	// 仅关闭本事务已锁定的旧调度，保留历史发布时间及发布次数。
 	CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (int64, error)

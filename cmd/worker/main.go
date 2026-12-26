@@ -150,7 +150,8 @@ func run(ctx context.Context, logger *slog.Logger, buildExecutor executorFactory
 		wg.Go(func() { scheduler.Run(ctx) })
 	}
 	if relay != nil {
-		logger.Info("Outbox Relay 启动", "batch_size", cfg.relay.BatchSize, "concurrency", cfg.relay.PublishConcurrency)
+		logger.Info("Outbox Relay 启动", "batch_size", cfg.relay.BatchSize, "concurrency", cfg.relay.PublishConcurrency,
+			"queue_high_watermark", cfg.relay.QueueHighWatermark, "queue_low_watermark", cfg.relay.QueueLowWatermark)
 		// Relay 自行响应退出信号并限时排空，与消费者的停机过程并行。
 		wg.Go(func() {
 			relay.Run(ctx)

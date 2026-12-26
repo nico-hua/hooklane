@@ -85,6 +85,7 @@ func newConsumerFixture(t *testing.T) consumerFixture {
 	})
 	relay, err := producer.NewRelay(f.pool, client, producer.Config{
 		BatchSize: 3, PublishConcurrency: 3, PollInterval: time.Second,
+		QueueHighWatermark: 200, QueueLowWatermark: 100,
 		LeaseDuration: 30 * time.Second, PublishTimeout: 3 * time.Second,
 	}, slog.New(slog.DiscardHandler))
 	if err != nil {

@@ -18,6 +18,7 @@ func workerEnv(t *testing.T) {
 		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "ENDPOINT_ENCRYPTION_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
+		"OUTBOX_QUEUE_HIGH_WATERMARK", "OUTBOX_QUEUE_LOW_WATERMARK",
 		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY", "ORGANISATION_MAX_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
 		"DELIVERY_HTTP_TIMEOUT", "DELIVERY_RESPONSE_MAX_BYTES",
@@ -75,6 +76,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.relay != (producer.Config{
 		PollInterval: time.Second, BatchSize: 50, LeaseDuration: 30 * time.Second,
 		PublishConcurrency: 5, PublishTimeout: 3 * time.Second,
+		QueueHighWatermark: 200, QueueLowWatermark: 100,
 	}) {
 		t.Fatal("Relay 默认配置错误")
 	}
@@ -99,6 +101,8 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("OUTBOX_LEASE_DURATION", "10s")
 	t.Setenv("OUTBOX_PUBLISH_CONCURRENCY", "2")
 	t.Setenv("OUTBOX_PUBLISH_TIMEOUT", "1s")
+	t.Setenv("OUTBOX_QUEUE_HIGH_WATERMARK", "7")
+	t.Setenv("OUTBOX_QUEUE_LOW_WATERMARK", "0")
 	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
 	enableConsumer(t)
 	t.Setenv("WORKER_CONCURRENCY", "7")
@@ -122,6 +126,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.relay != (producer.Config{
 		PollInterval: 500 * time.Millisecond, BatchSize: 10, LeaseDuration: 10 * time.Second,
 		PublishConcurrency: 2, PublishTimeout: time.Second,
+		QueueHighWatermark: 7, QueueLowWatermark: 0,
 	}) {
 		t.Fatal("Relay 配置未生效")
 	}
@@ -193,6 +198,9 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"OUTBOX_POLL_INTERVAL", "secret"}, {"OUTBOX_BATCH_SIZE", "secret"},
 		{"OUTBOX_LEASE_DURATION", "secret"}, {"OUTBOX_LEASE_DURATION", "3s"},
 		{"OUTBOX_PUBLISH_CONCURRENCY", "secret"}, {"OUTBOX_PUBLISH_TIMEOUT", "secret"},
+		{"OUTBOX_QUEUE_HIGH_WATERMARK", "secret"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "secret"},
+		{"OUTBOX_QUEUE_HIGH_WATERMARK", "0"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "-1"},
+		{"OUTBOX_QUEUE_HIGH_WATERMARK", "100"}, {"OUTBOX_QUEUE_LOW_WATERMARK", "201"},
 		{"OUTBOX_RELAY_ENABLED", "secret"}, {"DELIVERY_CONSUMER_ENABLED", "secret"},
 		{"ORGANISATION_MAX_CONCURRENCY", "secret"}, {"ORGANISATION_MAX_CONCURRENCY", "-1"},
 		{"ORGANISATION_MAX_CONCURRENCY", "0"}, {"ORGANISATION_MAX_CONCURRENCY", "2147483648"},

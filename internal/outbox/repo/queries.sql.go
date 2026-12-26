@@ -12,33 +12,57 @@ import (
 )
 
 const claimOutboxEvents = `-- name: ClaimOutboxEvents :many
-WITH due AS (
-    SELECT id, CASE WHEN status = 'ready' THEN available_at ELSE locked_until END AS due_at
-    FROM outbox_events
-    WHERE (status = 'ready' AND available_at <= statement_timestamp())
-       OR (status = 'leased' AND locked_until <= statement_timestamp())
-    ORDER BY due_at, id
-    LIMIT $1::int
-    FOR UPDATE SKIP LOCKED
+WITH RECURSIVE turns AS (
+    SELECT 0 AS seq, COALESCE($1::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid) AS organisation_id,
+           NULL::uuid AS id, ARRAY[]::uuid[] AS taken
+    UNION ALL
+    SELECT t.seq + 1, COALESCE(fwd.organisation_id, wrap.organisation_id),
+           COALESCE(fwd.id, wrap.id), array_append(t.taken, COALESCE(fwd.id, wrap.id))
+    FROM turns AS t
+    LEFT JOIN LATERAL (
+        SELECT o.id, o.organisation_id
+        FROM outbox_events AS o
+        WHERE o.organisation_id > t.organisation_id
+          AND o.status IN ('ready', 'leased')
+          AND (CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END) <= statement_timestamp()
+          AND o.id <> ALL(t.taken)
+        ORDER BY o.organisation_id, CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END, o.id
+        LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+    ) AS fwd ON true
+    LEFT JOIN LATERAL (
+        SELECT o.id, o.organisation_id
+        FROM outbox_events AS o
+        WHERE fwd.id IS NULL
+          AND o.organisation_id <= t.organisation_id
+          AND o.status IN ('ready', 'leased')
+          AND (CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END) <= statement_timestamp()
+          AND o.id <> ALL(t.taken)
+        ORDER BY o.organisation_id, CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END, o.id
+        LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+    ) AS wrap ON true
+    WHERE t.seq < $2::int AND (fwd.id IS NOT NULL OR wrap.id IS NOT NULL)
 ), claimed AS (
     UPDATE outbox_events AS o
     SET status = 'leased',
         lock_token = gen_random_uuid(),
-        locked_until = clock_timestamp() + $2::interval,
+        locked_until = clock_timestamp() + $3::interval,
         publish_attempts = o.publish_attempts + 1,
         updated_at = clock_timestamp()
-    FROM due
-    WHERE o.id = due.id
-    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts
+    FROM turns AS t
+    WHERE o.id = t.id AND o.organisation_id = t.organisation_id
+      AND ((o.status = 'ready' AND o.available_at <= statement_timestamp())
+        OR (o.status = 'leased' AND o.locked_until <= statement_timestamp()))
+    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id
 )
-SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts
-FROM claimed AS c JOIN due ON due.id = c.id
-ORDER BY due.due_at, c.id
+SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id
+FROM claimed AS c JOIN turns AS t ON t.id = c.id
+ORDER BY t.seq
 `
 
 type ClaimOutboxEventsParams struct {
-	BatchSize     int32
-	LeaseDuration pgtype.Interval
+	AfterOrganisationID pgtype.UUID
+	BatchSize           int32
+	LeaseDuration       pgtype.Interval
 }
 
 type ClaimOutboxEventsRow struct {
@@ -47,11 +71,13 @@ type ClaimOutboxEventsRow struct {
 	Generation      int32
 	LockToken       pgtype.UUID
 	PublishAttempts int32
+	OrganisationID  pgtype.UUID
 }
 
-// 两类到期任务共用一个领取上限，其他实例已锁定的行留给其当前事务处理。
+// 每步只锁下一个组织最早到期的一条任务，越过末尾再从头开始。
+// 同一事务可以再次锁住自己的行，因此显式排除本批已选 ID。递归深度受发布并发上限约束。
 func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsParams) ([]ClaimOutboxEventsRow, error) {
-	rows, err := q.db.Query(ctx, claimOutboxEvents, arg.BatchSize, arg.LeaseDuration)
+	rows, err := q.db.Query(ctx, claimOutboxEvents, arg.AfterOrganisationID, arg.BatchSize, arg.LeaseDuration)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +91,7 @@ func (q *Queries) ClaimOutboxEvents(ctx context.Context, arg ClaimOutboxEventsPa
 			&i.Generation,
 			&i.LockToken,
 			&i.PublishAttempts,
+			&i.OrganisationID,
 		); err != nil {
 			return nil, err
 		}
@@ -92,19 +119,21 @@ func (q *Queries) CloseOutboxes(ctx context.Context, outboxIds []pgtype.UUID) (i
 }
 
 const createDeferredOutbox = `-- name: CreateDeferredOutbox :execrows
-INSERT INTO outbox_events (delivery_id, generation, available_at)
-VALUES ($1, $2, clock_timestamp() + $3::interval)
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at)
+SELECT o.delivery_id, $1::int, o.organisation_id, clock_timestamp() + $2::interval
+FROM outbox_events AS o
+WHERE o.delivery_id = $3 AND o.generation = $1::int - 1
 `
 
 type CreateDeferredOutboxParams struct {
-	DeliveryID pgtype.UUID
 	Generation int32
 	Delay      pgtype.Interval
+	DeliveryID pgtype.UUID
 }
 
 // 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
 func (q *Queries) CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOutboxParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createDeferredOutbox, arg.DeliveryID, arg.Generation, arg.Delay)
+	result, err := q.db.Exec(ctx, createDeferredOutbox, arg.Generation, arg.Delay, arg.DeliveryID)
 	if err != nil {
 		return 0, err
 	}
@@ -112,9 +141,11 @@ func (q *Queries) CreateDeferredOutbox(ctx context.Context, arg CreateDeferredOu
 }
 
 const createNextOutboxes = `-- name: CreateNextOutboxes :many
-INSERT INTO outbox_events (delivery_id, generation)
-SELECT id, generation FROM event_deliveries
-WHERE id = ANY($1::uuid[]) AND status = 'pending'
+INSERT INTO outbox_events (delivery_id, generation, organisation_id)
+SELECT d.id, d.generation, o.organisation_id
+FROM event_deliveries AS d
+JOIN outbox_events AS o ON o.delivery_id = d.id AND o.generation = d.generation - 1
+WHERE d.id = ANY($1::uuid[]) AND d.status = 'pending'
 RETURNING id, delivery_id, generation
 `
 
@@ -146,8 +177,12 @@ func (q *Queries) CreateNextOutboxes(ctx context.Context, deliveryIds []pgtype.U
 }
 
 const createOutboxEvents = `-- name: CreateOutboxEvents :execrows
-INSERT INTO outbox_events (delivery_id)
-SELECT unnest($1::uuid[])
+INSERT INTO outbox_events (delivery_id, organisation_id)
+SELECT d.id, p.organisation_id
+FROM unnest($1::uuid[]) AS batch(id)
+JOIN event_deliveries AS d ON d.id = batch.id
+JOIN events AS e ON e.id = d.event_id
+JOIN projects AS p ON p.id = e.project_id
 `
 
 func (q *Queries) CreateOutboxEvents(ctx context.Context, deliveryIds []pgtype.UUID) (int64, error) {

@@ -10,19 +10,22 @@ import (
 
 // TestRelayConfig 检查生效的调度上限及发布和回写之间的时间预算。
 func TestRelayConfig(t *testing.T) {
-	cfg := Config{time.Second, 50, 30 * time.Second, 5, 3 * time.Second}
+	cfg := Config{time.Second, 50, 30 * time.Second, 5, 3 * time.Second, 200, 100}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []Config{
-		{0, 50, time.Minute, 5, time.Second},
-		{time.Second, 0, time.Minute, 5, time.Second},
-		{time.Second, 501, time.Minute, 5, time.Second},
-		{time.Second, 50, time.Minute, 0, time.Second},
-		{time.Second, 50, time.Minute, 129, time.Second},
-		{time.Second, 50, time.Minute, 5, 0},
-		{time.Second, 50, 5 * time.Second, 5, 3 * time.Second},
-		{time.Second, 50, 25 * time.Hour, 5, time.Second},
+		{0, 50, time.Minute, 5, time.Second, 200, 100},
+		{time.Second, 0, time.Minute, 5, time.Second, 200, 100},
+		{time.Second, 501, time.Minute, 5, time.Second, 200, 100},
+		{time.Second, 50, time.Minute, 0, time.Second, 200, 100},
+		{time.Second, 50, time.Minute, 129, time.Second, 200, 100},
+		{time.Second, 50, time.Minute, 5, 0, 200, 100},
+		{time.Second, 50, 5 * time.Second, 5, 3 * time.Second, 200, 100},
+		{time.Second, 50, 25 * time.Hour, 5, time.Second, 200, 100},
+		{time.Second, 50, time.Minute, 5, time.Second, 0, 0},
+		{time.Second, 50, time.Minute, 5, time.Second, 2, 2},
+		{time.Second, 50, time.Minute, 5, time.Second, 2, -1},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("未拒绝非法配置 %+v", bad)

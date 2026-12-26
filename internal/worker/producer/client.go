@@ -3,6 +3,7 @@ package producer
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -14,13 +15,13 @@ import (
 // ErrTaskConflict 表示队列中同 ID 的任务与本次调度内容不符。
 var ErrTaskConflict = errors.New("Asynq 任务 ID 已被其他任务占用")
 
-// Client 持有发布和冲突核验共用的 Redis 连接池，可供多个发布协程并发使用。
+// Client 持有水位查询、发布及冲突核验共用的 Redis 连接池，可供多个发布协程并发使用。
 type Client struct {
 	redis   *redis.Client
 	timeout time.Duration
 }
 
-// NewClient 延迟到首次发布时连接 Redis，关闭客户端内部重试，由 Relay 统一退避。
+// NewClient 首次操作时才连接 Redis，关闭客户端内部重试，由 Relay 统一退避。
 func NewClient(cfg queue.Config, timeout time.Duration) *Client {
 	// Context 取消不会缩短已开始的套接字读写期限。单次网络等待另设上限，避免阻塞停机。
 	ioTimeout := min(timeout, 5*time.Second)
@@ -41,6 +42,29 @@ func NewClient(cfg queue.Config, timeout time.Duration) *Client {
 // Close 在所有发布协程退出后由 Worker 调用。Asynq 借用连接池，不负责关闭它。
 func (c *Client) Close() error {
 	return c.redis.Close()
+}
+
+// Pending 只统计 delivery 队列中等待消费的任务，查询与发布共用连接池。
+func (c *Client) Pending(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, min(c.timeout, 3*time.Second))
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	inspector := inspection.New(ctx, c.redis)
+	// 当前版本的 GetQueueInfo 未将缺失队列映射为公开哨兵错误，通过已登记的队列确认首次启动。
+	queues, err := inspector.Queues()
+	if err != nil {
+		return 0, errors.New("无法查询 Asynq 队列列表")
+	}
+	if !slices.Contains(queues, queue.QueueName) {
+		return 0, ctx.Err()
+	}
+	info, err := inspector.GetQueueInfo(queue.QueueName)
+	if err != nil {
+		return 0, errors.New("无法查询 Asynq 队列积压")
+	}
+	return info.Pending, ctx.Err()
 }
 
 // Enqueue 使用稳定的 Outbox ID 入队，只有核实已存在相同任务时才能把冲突视为成功。

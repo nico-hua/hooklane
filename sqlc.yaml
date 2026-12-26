@@ -18,6 +18,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/users/queries.sql
     gen:
       go:
@@ -44,6 +45,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/organisations/queries.sql
     gen:
       go:
@@ -70,6 +72,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/organisation_members/queries.sql
     gen:
       go:
@@ -96,6 +99,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/organisation_invites/queries.sql
     gen:
       go:
@@ -122,6 +126,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/projects/queries.sql
     gen:
       go:
@@ -148,6 +153,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/endpoints/queries.sql
     gen:
       go:
@@ -174,6 +180,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/subscriptions/queries.sql
     gen:
       go:
@@ -200,6 +207,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/events/queries.sql
     gen:
       go:
@@ -226,6 +234,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/event_deliveries/queries.sql
     gen:
       go:
@@ -252,6 +261,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/api_keys/queries.sql
     gen:
       go:
@@ -278,6 +288,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/outbox/queries.sql
     gen:
       go:
@@ -304,6 +315,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/delivery_attempts/queries.sql
     gen:
       go:
@@ -330,6 +342,7 @@ sql:
       - sql/schema/endpoint_rate_limits.sql
       - sql/schema/endpoint_circuit_breaker.sql
       - sql/schema/endpoint_concurrency.sql
+      - sql/schema/outbox_scheduling.sql
     queries: internal/endpoint_secrets/queries.sql
     gen:
       go:

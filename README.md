@@ -24,6 +24,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 事件、投递和 Outbox 任务在同一个 PostgreSQL 事务中提交。每条新投递对应一条首代任务，零匹配时只保存事件。独立 Worker 运行 Outbox Relay，把到期任务发布到 Redis 的 Asynq `delivery` 队列。Redis 短暂离线时 API 仍可接收事件。
 
+Relay [按组织轮转领取](docs/架构设计.md#组织轮转和队列背压)。同一组织的项目共享一个轮次，组织内先处理最早到期的任务。默认 `delivery` 队列等待数达到 200 时暂停领取，降到 100 或更少时恢复。未发布的任务保存在 PostgreSQL。旧卷请先[升级 Outbox](docs/本地开发.md#初始化或升级数据库)。实验方法和实测数据见[调度对比实验](docs/调度对比实验.md)。
+
 **默认只发布任务。** 设置 `DELIVERY_CONSUMER_ENABLED=true` 后，Worker 会向投递创建时保存的公网目标地址发送 HTTP POST，并在 `delivery_attempts` 中记录每次尝试。开启前请核对已有积压任务的地址和数据。已有卷需先[升级数据库](docs/本地开发.md#初始化或升级数据库)。
 
 启用消费后，HTTP 408、429、5xx 及超时、连接失败或中断默认最多重试 5 次。首次重试在 5～10 秒后到期，后续按指数退避并加入随机抖动。每次发送沿用相同的 Delivery ID 并重新签名，接收方应按投递 ID 去重。详见[业务重试配置](docs/本地开发.md#验证-webhook-重试)。
@@ -105,7 +107,7 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `cmd/worker/` | Worker 配置、生产者、消费者与故障恢复组件的装配和优雅停机 |
 | `internal/common/envconfig/` | API 和 Worker 共用的数据库配置读取逻辑 |
 | `internal/outbox/` | 在事件事务内创建任务，维护领取、确认发布和释放租约的 SQL |
-| `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
+| `internal/worker/producer/` | 按组织轮转、检查队列水位、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
 | `internal/circuitbreaker/` | Redis 滑动窗口、状态切换、独占探测与只读查询 |
 | `internal/concurrency/` | 用 Redis 有序集合与 Lua 同时授予和释放组织、端点并发许可 |

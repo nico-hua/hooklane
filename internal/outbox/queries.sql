@@ -1,17 +1,43 @@
 -- name: CreateOutboxEvents :execrows
-INSERT INTO outbox_events (delivery_id)
-SELECT unnest(sqlc.arg(delivery_ids)::uuid[]);
+INSERT INTO outbox_events (delivery_id, organisation_id)
+SELECT d.id, p.organisation_id
+FROM unnest(sqlc.arg(delivery_ids)::uuid[]) AS batch(id)
+JOIN event_deliveries AS d ON d.id = batch.id
+JOIN events AS e ON e.id = d.event_id
+JOIN projects AS p ON p.id = e.project_id;
 
 -- name: ClaimOutboxEvents :many
--- 两类到期任务共用一个领取上限，其他实例已锁定的行留给其当前事务处理。
-WITH due AS (
-    SELECT id, CASE WHEN status = 'ready' THEN available_at ELSE locked_until END AS due_at
-    FROM outbox_events
-    WHERE (status = 'ready' AND available_at <= statement_timestamp())
-       OR (status = 'leased' AND locked_until <= statement_timestamp())
-    ORDER BY due_at, id
-    LIMIT sqlc.arg(batch_size)::int
-    FOR UPDATE SKIP LOCKED
+-- 每步只锁下一个组织最早到期的一条任务，越过末尾再从头开始。
+-- 同一事务可以再次锁住自己的行，因此显式排除本批已选 ID。递归深度受发布并发上限约束。
+WITH RECURSIVE turns AS (
+    SELECT 0 AS seq, COALESCE(sqlc.narg(after_organisation_id)::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid) AS organisation_id,
+           NULL::uuid AS id, ARRAY[]::uuid[] AS taken
+    UNION ALL
+    SELECT t.seq + 1, COALESCE(fwd.organisation_id, wrap.organisation_id),
+           COALESCE(fwd.id, wrap.id), array_append(t.taken, COALESCE(fwd.id, wrap.id))
+    FROM turns AS t
+    LEFT JOIN LATERAL (
+        SELECT o.id, o.organisation_id
+        FROM outbox_events AS o
+        WHERE o.organisation_id > t.organisation_id
+          AND o.status IN ('ready', 'leased')
+          AND (CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END) <= statement_timestamp()
+          AND o.id <> ALL(t.taken)
+        ORDER BY o.organisation_id, CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END, o.id
+        LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+    ) AS fwd ON true
+    LEFT JOIN LATERAL (
+        SELECT o.id, o.organisation_id
+        FROM outbox_events AS o
+        WHERE fwd.id IS NULL
+          AND o.organisation_id <= t.organisation_id
+          AND o.status IN ('ready', 'leased')
+          AND (CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END) <= statement_timestamp()
+          AND o.id <> ALL(t.taken)
+        ORDER BY o.organisation_id, CASE WHEN o.status = 'ready' THEN o.available_at ELSE o.locked_until END, o.id
+        LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+    ) AS wrap ON true
+    WHERE t.seq < sqlc.arg(batch_size)::int AND (fwd.id IS NOT NULL OR wrap.id IS NOT NULL)
 ), claimed AS (
     UPDATE outbox_events AS o
     SET status = 'leased',
@@ -19,13 +45,15 @@ WITH due AS (
         locked_until = clock_timestamp() + sqlc.arg(lease_duration)::interval,
         publish_attempts = o.publish_attempts + 1,
         updated_at = clock_timestamp()
-    FROM due
-    WHERE o.id = due.id
-    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts
+    FROM turns AS t
+    WHERE o.id = t.id AND o.organisation_id = t.organisation_id
+      AND ((o.status = 'ready' AND o.available_at <= statement_timestamp())
+        OR (o.status = 'leased' AND o.locked_until <= statement_timestamp()))
+    RETURNING o.id, o.delivery_id, o.generation, o.lock_token, o.publish_attempts, o.organisation_id
 )
-SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts
-FROM claimed AS c JOIN due ON due.id = c.id
-ORDER BY due.due_at, c.id;
+SELECT c.id, c.delivery_id, c.generation, c.lock_token, c.publish_attempts, c.organisation_id
+FROM claimed AS c JOIN turns AS t ON t.id = c.id
+ORDER BY t.seq;
 
 -- name: MarkOutboxPublished :execrows
 -- 取得行锁后再用数据库实时时钟校验租约，避免把锁等待时间误当作有效期。
@@ -92,12 +120,16 @@ WHERE id = ANY(sqlc.arg(outbox_ids)::uuid[]) AND status IN ('ready', 'leased', '
 
 -- name: CreateDeferredOutbox :execrows
 -- 领取方不等待，交给 Relay 在数据库时钟到期后发布新代次。
-INSERT INTO outbox_events (delivery_id, generation, available_at)
-VALUES (sqlc.arg(delivery_id), sqlc.arg(generation), clock_timestamp() + sqlc.arg(delay)::interval);
+INSERT INTO outbox_events (delivery_id, generation, organisation_id, available_at)
+SELECT o.delivery_id, sqlc.arg(generation)::int, o.organisation_id, clock_timestamp() + sqlc.arg(delay)::interval
+FROM outbox_events AS o
+WHERE o.delivery_id = sqlc.arg(delivery_id) AND o.generation = sqlc.arg(generation)::int - 1;
 
 -- name: CreateNextOutboxes :many
 -- 从同一事务刚推进的投递读取新代次，唯一约束冲突必须回滚整个批次。
-INSERT INTO outbox_events (delivery_id, generation)
-SELECT id, generation FROM event_deliveries
-WHERE id = ANY(sqlc.arg(delivery_ids)::uuid[]) AND status = 'pending'
+INSERT INTO outbox_events (delivery_id, generation, organisation_id)
+SELECT d.id, d.generation, o.organisation_id
+FROM event_deliveries AS d
+JOIN outbox_events AS o ON o.delivery_id = d.id AND o.generation = d.generation - 1
+WHERE d.id = ANY(sqlc.arg(delivery_ids)::uuid[]) AND d.status = 'pending'
 RETURNING id, delivery_id, generation;

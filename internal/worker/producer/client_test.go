@@ -47,6 +47,9 @@ func TestEnqueueCanceled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("取消的入队请求返回 %v", err)
 	}
+	if _, err := client.Pending(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("取消的队列水位检查返回 %v", err)
+	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}

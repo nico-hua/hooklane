@@ -15,13 +15,15 @@ import (
 	"github.com/nico-hua/hooklane/internal/queue"
 )
 
-// Config 限定单个 Relay 的领取规模、租约和发布时间。
+// Config 限定单个 Relay 的领取规模、队列水位、租约和发布时间。
 type Config struct {
 	PollInterval       time.Duration
 	BatchSize          int
 	LeaseDuration      time.Duration
 	PublishConcurrency int
 	PublishTimeout     time.Duration
+	QueueHighWatermark int
+	QueueLowWatermark  int
 }
 
 // Validate 检查调度参数，为领取和回写各预留至少四分之一的租约时间。
@@ -37,21 +39,28 @@ func (c Config) Validate() error {
 		return errors.New("OUTBOX_PUBLISH_TIMEOUT 必须在 1ms 到 1m 之间")
 	case c.LeaseDuration < 2*c.PublishTimeout || c.LeaseDuration > 24*time.Hour:
 		return errors.New("OUTBOX_LEASE_DURATION 至少为发布超时的两倍且不能超过 24h")
+	case c.QueueLowWatermark < 0 || c.QueueLowWatermark >= c.QueueHighWatermark:
+		return errors.New("队列水位必须满足 0 <= OUTBOX_QUEUE_LOW_WATERMARK < OUTBOX_QUEUE_HIGH_WATERMARK")
 	}
 	return nil
 }
 
-// Publisher 将投递任务发布到队列，必须响应上下文取消并支持并发调用。
+// Publisher 在领取前查询待消费数量，领取后并发入队，两种操作均需响应上下文取消。
 type Publisher interface {
+	Pending(context.Context) (int, error)
 	Enqueue(context.Context, queue.Task) error
 }
 
 // Relay 只负责领取和发布，连接池和发布客户端由启动进程持有。
 type Relay struct {
-	queries   *repo.Queries
-	publisher Publisher
-	cfg       Config
-	logger    *slog.Logger
+	queries          *repo.Queries
+	publisher        Publisher
+	cfg              Config
+	logger           *slog.Logger
+	batch            chan struct{}
+	cursor           pgtype.UUID
+	paused           bool
+	inspectionFailed bool
 }
 
 // NewRelay 校验配置并绑定独立的短 SQL 操作，构造时不探测队列可用性。
@@ -59,7 +68,7 @@ func NewRelay(pool *pgxpool.Pool, publisher Publisher, cfg Config, logger *slog.
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &Relay{queries: repo.New(pool), publisher: publisher, cfg: cfg, logger: logger}, nil
+	return &Relay{queries: repo.New(pool), publisher: publisher, cfg: cfg, logger: logger, batch: make(chan struct{}, 1)}, nil
 }
 
 // Run 收到退出信号后立即取消领取，给已领取的任务五秒排空，最后等待所有发布协程退出。
@@ -119,12 +128,19 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 
 // runOnce 只领取能立即发布的任务。sqlc 读完单条领取语句的结果后，隐式事务已经结束。
 func (r *Relay) runOnce(ctx, work context.Context) (int, error) {
-	claimCtx, cancel := context.WithTimeout(ctx, r.dbTimeout())
-	rows, err := r.queries.ClaimOutboxEvents(claimCtx, repo.ClaimOutboxEventsParams{
-		BatchSize:     int32(min(r.cfg.BatchSize, r.cfg.PublishConcurrency)),
-		LeaseDuration: interval(r.cfg.LeaseDuration),
-	})
-	cancel()
+	// 同一实例的轮询和 RunOnce 共享水位与游标，前一批回写后才能再次估算容量。
+	select {
+	case r.batch <- struct{}{}:
+		// 出错或取消时也允许后续批次进入。
+		defer func() { <-r.batch }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	limit, err := r.claimLimit(ctx)
+	if err != nil || limit == 0 {
+		return 0, err
+	}
+	rows, err := r.claim(ctx, limit)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Error("Outbox 领取失败")
