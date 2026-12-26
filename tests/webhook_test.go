@@ -22,6 +22,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/nico-hua/hooklane/internal/circuitbreaker"
+	"github.com/nico-hua/hooklane/internal/concurrency"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/outbox/repo"
@@ -55,6 +56,12 @@ func TestWebhookDelivery(t *testing.T) {
 	}
 }
 
+// testSlots 为单独驱动执行器的测试连接隔离的 Redis，模拟与正式消费者一致的默认额度。
+func (c consumerFixture) testSlots(t *testing.T) *concurrency.Limiter {
+	t.Helper()
+	return concurrency.New(testBucketClient(t, c.cfg.Addr), 5, 20*time.Second)
+}
+
 // startWebhookConsumer 复用正式的任务处理器与执行器，停机时先排空消费者再释放 HTTP 连接。
 func (c consumerFixture) startWebhookConsumer(t *testing.T, d *dispatcher.Dispatcher) {
 	t.Helper()
@@ -64,11 +71,11 @@ func (c consumerFixture) startWebhookConsumer(t *testing.T, d *dispatcher.Dispat
 // startConsumerWithPolicy 为本轮消费装配指定的业务重试策略，队列重试策略保持不变。
 func (c consumerFixture) startConsumerWithPolicy(t *testing.T, d *dispatcher.Dispatcher, policy eventdeliveries.RetryPolicy) {
 	t.Helper()
-	c.startProtectedConsumer(t, d, policy, circuitbreaker.Config{Window: time.Minute, MinRequests: 20, FailureThreshold: 50, OpenDuration: 30 * time.Second, ProbeLease: 20 * time.Second})
+	c.startProtectedConsumer(t, d, policy, circuitbreaker.Config{Window: time.Minute, MinRequests: 20, FailureThreshold: 50, OpenDuration: 30 * time.Second, ProbeLease: 20 * time.Second}, 5)
 }
 
-// startProtectedConsumer 为每个消费者共享限流和熔断连接池，测试端点仅允许拨号到隔离服务。
-func (c consumerFixture) startProtectedConsumer(t *testing.T, d *dispatcher.Dispatcher, policy eventdeliveries.RetryPolicy, cfg circuitbreaker.Config) {
+// startProtectedConsumer 为每个消费者共用同一个并发控制、限流和熔断连接池，测试端点仅允许拨号到隔离服务。
+func (c consumerFixture) startProtectedConsumer(t *testing.T, d *dispatcher.Dispatcher, policy eventdeliveries.RetryPolicy, cfg circuitbreaker.Config, organisationMax int) {
 	t.Helper()
 	rdb := testBucketClient(t, c.cfg.Addr)
 	t.Cleanup(d.CloseIdleConnections)
@@ -76,7 +83,9 @@ func (c consumerFixture) startProtectedConsumer(t *testing.T, d *dispatcher.Disp
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := consumer.NewHandler(service, executor.New(service, d, c.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg)), 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
+	slots := concurrency.New(rdb, organisationMax, 20*time.Second)
+	exec := executor.New(service, d, c.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg), slots)
+	handler, err := consumer.NewHandler(service, exec, 30*time.Second, 15*time.Second, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

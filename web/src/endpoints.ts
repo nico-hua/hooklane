@@ -5,6 +5,7 @@ export interface Endpoint {
   target_url: string
   description: string
   signing_enabled: boolean
+  max_concurrency: number
   rate_limit: number
   rate_limit_burst: number
   circuit_breaker_enabled: boolean
@@ -26,7 +27,8 @@ export function readSecret(value: IssuedSecret, id: string) {
   return value.secret
 }
 
-export type EndpointChanges = Partial<Pick<Endpoint, 'name' | 'target_url' | 'description' | 'status' | 'rate_limit' | 'rate_limit_burst' | 'circuit_breaker_enabled'>>
+export type EndpointChanges = Partial<Pick<Endpoint,
+  'name' | 'target_url' | 'description' | 'status' | 'max_concurrency' | 'rate_limit' | 'rate_limit_burst' | 'circuit_breaker_enabled'>>
 
 export interface CircuitBreakerStatus {
   enabled: boolean
@@ -36,6 +38,12 @@ export interface CircuitBreakerStatus {
   failure_count: number
   failure_rate: number
   open_until: string | null
+}
+
+export const concurrencyLimit = 2_147_483_647
+
+export function validConcurrency(value: number) {
+  return Number.isInteger(value) && value > 0 && value <= concurrencyLimit
 }
 
 export const maxRateValue = 10000

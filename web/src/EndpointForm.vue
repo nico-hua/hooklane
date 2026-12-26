@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId } from 'vue'
 import StatusSwitch from './StatusSwitch.vue'
-import { maxRateValue, validRateValue, validTargetURL, type Endpoint, type EndpointChanges } from './endpoints'
+import { concurrencyLimit, maxRateValue, validConcurrency, validRateValue, validTargetURL, type Endpoint, type EndpointChanges } from './endpoints'
 
 const props = defineProps<{ initial?: Endpoint; busy: boolean }>()
 const emit = defineEmits<{ save: [changes: EndpointChanges]; cancel: [] }>()
 const id = useId()
 const field = ref<HTMLInputElement>()
 const name = ref(props.initial?.name ?? '')
+const concurrency = ref(props.initial?.max_concurrency ?? 2)
 const target = ref(props.initial?.target_url ?? '')
 const description = ref(props.initial?.description ?? '')
 const protectedEndpoint = ref(props.initial?.circuit_breaker_enabled ?? false)
@@ -22,6 +23,7 @@ const descriptionLength = computed(() => Array.from(description.value).length)
 const changes = computed<EndpointChanges>(() => {
   const data: EndpointChanges = {}
   if (normalizedName.value !== props.initial?.name) data.name = normalizedName.value
+  if (concurrency.value !== props.initial?.max_concurrency) data.max_concurrency = concurrency.value
   if (target.value !== props.initial?.target_url) data.target_url = target.value
   if (description.value !== (props.initial?.description ?? '')) data.description = description.value
   const qps = limited.value ? rate.value : 0
@@ -32,7 +34,7 @@ const changes = computed<EndpointChanges>(() => {
   return data
 })
 const valid = computed(() => nameLength.value > 0 && nameLength.value <= 100 && validURL.value &&
-  descriptionLength.value <= 500 && validLimits.value && Object.keys(changes.value).length > 0)
+  descriptionLength.value <= 500 && validConcurrency(concurrency.value) && validLimits.value && Object.keys(changes.value).length > 0)
 onMounted(() => field.value?.focus())
 
 function submit() {
@@ -42,9 +44,20 @@ function submit() {
 
 <template>
   <form class="endpoint-form" @submit.prevent="submit">
-    <label :for="id + '-name'">端点名称</label>
-    <input :id="id + '-name'" ref="field" v-model="name" required :disabled="busy" autocomplete="off">
+    <div class="endpoint-fields">
+      <div>
+        <label :for="id + '-name'">端点名称</label>
+        <input :id="id + '-name'" ref="field" v-model="name" required :disabled="busy" autocomplete="off">
+      </div>
+      <div>
+        <label :for="id + '-concurrency'">最大并发数</label>
+        <input :id="id + '-concurrency'" v-model.number="concurrency" type="number" inputmode="numeric"
+          min="1" :max="concurrencyLimit" step="1" required :disabled="busy" :aria-invalid="!validConcurrency(concurrency)"
+          title="所有 Worker 同时向此端点发送的请求数上限，实际并发还受组织额度限制。">
+      </div>
+    </div>
     <small v-if="nameLength > 100" class="message error">端点名称最多 100 个字符。</small>
+    <small v-if="!validConcurrency(concurrency)" class="message error" role="alert">最大并发数须为 1～{{ concurrencyLimit }} 的整数。</small>
     <label :for="id + '-url'">目标 URL</label>
     <input :id="id + '-url'" v-model="target" type="url" required :disabled="busy" placeholder="https://example.com/webhook" autocomplete="off">
     <small v-if="target && !validURL" class="message error">请填写有效的 HTTP 或 HTTPS 地址，最多 2048 个字符，请移除用户信息和片段标识。</small>
@@ -90,13 +103,17 @@ function submit() {
 </template>
 
 <style scoped>
+.endpoint-fields { display: grid; grid-template-columns: minmax(0, 1fr) 9rem; gap: 12px; }
+@media (max-width: 420px) {
+  .endpoint-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .rate-options { margin: 16px 0 10px; padding: 6px 14px; background: #f5f8ff; border: 1px solid #dce6f8; border-radius: 10px; }
 .rate-options + .rate-options { margin-top: 10px; }
 .rate-heading { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
 .rate-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px; }
 .rate-inputs span { font-size: .76rem; font-weight: 500; color: var(--muted); }
 .rate-inputs input { width: 100%; min-width: 0; padding: 8px 10px; background: white; }
-.rate-inputs input[aria-invalid=true] { border-color: var(--danger); }
+input[aria-invalid=true] { border-color: var(--danger); }
 .rate-options p { font-size: .81rem; color: var(--muted); line-height: 1.6; margin: 5px 0 6px; }
 .rate-options .rate-error { color: var(--danger); }
 </style>

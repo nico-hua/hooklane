@@ -208,7 +208,7 @@ func TestCircuitBreakerFlow(t *testing.T) {
 	t.Cleanup(receiver.Close)
 	policy := eventdeliveries.DefaultRetryPolicy()
 	for range 2 {
-		c.startProtectedConsumer(t, dispatcher.NewForTest(8*time.Second, 256, receiver.Listener.Addr().String()), policy, cfg)
+		c.startProtectedConsumer(t, dispatcher.NewForTest(8*time.Second, 256, receiver.Listener.Addr().String()), policy, cfg, 5)
 	}
 	// 断言中途失败也要放行等待中的本地服务，避免测试清理阻塞。
 	release := sync.OnceFunc(func() { close(resume) })
@@ -324,7 +324,8 @@ func TestCircuitBreakerGuards(t *testing.T) {
 	lim := ratelimit.New(rdb)
 	service := eventdeliveries.NewService(c.pool)
 	sender := &breakerSender{result: dispatcher.Result{StatusCode: 400, ErrorKind: "http_status"}}
-	exec := executor.New(service, sender, c.secrets, lim, b)
+	slots := c.testSlots(t)
+	exec := executor.New(service, sender, c.secrets, lim, b, slots)
 	expectOrgStatus(t, c.call(ctx, "PATCH", path, c.owner.token, `{"circuit_breaker_enabled":true,"rate_limit":1,"rate_limit_burst":1}`), 200, "")
 	// 先批量领取各条首代，避免后续轮询把已经延期的任务当成新任务。
 	claim := func(key string) eventdeliveries.Lease {
@@ -365,7 +366,7 @@ func TestCircuitBreakerGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := circuitbreaker.New(testBucketClient(t, "127.0.0.1:1"), cfg)
-	if err := executor.New(service, sender, c.secrets, lim, broken).Execute(ctx, offline); err != nil || sender.calls != 1 {
+	if err := executor.New(service, sender, c.secrets, lim, broken, slots).Execute(ctx, offline); err != nil || sender.calls != 1 {
 		t.Fatalf("Redis 故障仍放行 %v", err)
 	}
 	c.checkDelayed(t, offline, 0, 0)
@@ -378,7 +379,7 @@ func TestCircuitBreakerGuards(t *testing.T) {
 	temporary := c.cfg.NewClient()
 	sender.closeBeforeRecord = temporary
 	sender.result = dispatcher.Result{StatusCode: 200}
-	late := executor.New(service, sender, c.secrets, lim, circuitbreaker.New(temporary, cfg))
+	late := executor.New(service, sender, c.secrets, lim, circuitbreaker.New(temporary, cfg), slots)
 	if err := late.Execute(ctx, after); err != nil || sender.calls != 2 {
 		t.Fatalf("统计失败导致投递报错 %v", err)
 	}

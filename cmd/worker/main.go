@@ -10,9 +10,11 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/nico-hua/hooklane/database/postgres"
 	"github.com/nico-hua/hooklane/internal/circuitbreaker"
+	"github.com/nico-hua/hooklane/internal/concurrency"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/event_deliveries"
 	"github.com/nico-hua/hooklane/internal/ratelimit"
@@ -40,12 +42,14 @@ func main() {
 
 type executorFactory func(*eventdeliveries.Service, config) (consumer.Executor, func() error)
 
-// newHTTPExecutor 为消费协程创建 HTTP 连接池，限流与熔断共用同一个 Redis 连接池。
+// newHTTPExecutor 为消费协程创建 HTTP 连接池，并发控制、限流与熔断共用同一个 Redis 连接池。
 func newHTTPExecutor(service *eventdeliveries.Service, cfg config) (consumer.Executor, func() error) {
 	client := dispatcher.New(cfg.httpTimeout, cfg.responseMaxBytes)
 	rdb := cfg.redis.NewClient()
+	// 许可从领取后开始计时，覆盖整个任务期限，并为取消和结果回写留出余量。
+	slots := concurrency.New(rdb, cfg.organisationMax, cfg.taskTimeout+5*time.Second)
 	// 在消费者完全排空后释放连接，启动中途失败也走同一路径。
-	return executor.New(service, client, cfg.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg.breaker)), func() error {
+	return executor.New(service, client, cfg.secrets, ratelimit.New(rdb), circuitbreaker.New(rdb, cfg.breaker), slots), func() error {
 		client.CloseIdleConnections()
 		return rdb.Close()
 	}

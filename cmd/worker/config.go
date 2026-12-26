@@ -32,6 +32,7 @@ type config struct {
 	consumerEnabled  bool
 	recoveryEnabled  bool
 	concurrency      int
+	organisationMax  int
 	leaseDuration    time.Duration
 	taskTimeout      time.Duration
 	httpTimeout      time.Duration
@@ -83,6 +84,10 @@ func loadConfig() (config, error) {
 	concurrency, err := strconv.Atoi(envconfig.Or("WORKER_CONCURRENCY", "10"))
 	if err != nil {
 		return config{}, errors.New("WORKER_CONCURRENCY 必须是整数")
+	}
+	organisationMax, err := strconv.ParseUint(envconfig.Or("ORGANISATION_MAX_CONCURRENCY", "5"), 10, 31)
+	if err != nil || organisationMax == 0 {
+		return config{}, errors.New("ORGANISATION_MAX_CONCURRENCY 必须是 1 到 2147483647 之间的整数")
 	}
 	lease, err := time.ParseDuration(envconfig.Or("DELIVERY_LEASE_DURATION", "30s"))
 	if err != nil {
@@ -139,6 +144,7 @@ func loadConfig() (config, error) {
 		consumerEnabled:  consumerEnabled,
 		recoveryEnabled:  recoveryEnabled,
 		concurrency:      concurrency,
+		organisationMax:  int(organisationMax),
 		leaseDuration:    lease,
 		taskTimeout:      timeout,
 		httpTimeout:      httpTimeout,

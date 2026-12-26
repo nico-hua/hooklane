@@ -12,16 +12,18 @@ RETURNING id;
 WITH locked AS MATERIALIZED (
     SELECT d.status, d.generation, d.lock_token, d.locked_until,
            o.status AS outbox_status, o.generation AS outbox_generation, ep.name AS endpoint_name,
-           ep.rate_limit, ep.rate_limit_burst, ep.circuit_breaker_enabled
+           p.organisation_id, ep.max_concurrency, ep.rate_limit, ep.rate_limit_burst, ep.circuit_breaker_enabled
     FROM event_deliveries AS d
     JOIN outbox_events AS o ON o.delivery_id = d.id
     JOIN events AS ev ON ev.id = d.event_id
-    JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = ev.project_id
+    JOIN projects AS p ON p.id = ev.project_id
+    JOIN endpoints AS ep ON ep.id = d.endpoint_id AND ep.project_id = p.id
     JOIN subscriptions AS s ON s.id = d.subscription_id AND s.endpoint_id = ep.id
     WHERE d.id = sqlc.arg(delivery_id) AND o.id = sqlc.arg(outbox_id)
     FOR UPDATE OF d FOR SHARE OF o
 )
-SELECT status, generation, outbox_status, outbox_generation, endpoint_name, rate_limit, rate_limit_burst, circuit_breaker_enabled,
+SELECT status, generation, outbox_status, outbox_generation, endpoint_name,
+       organisation_id, max_concurrency, rate_limit, rate_limit_burst, circuit_breaker_enabled,
        (lock_token IS NOT NULL AND locked_until IS NOT NULL AND locked_until > clock_timestamp())::boolean AS lease_active
 FROM locked;
 

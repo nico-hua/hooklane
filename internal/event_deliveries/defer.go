@@ -17,6 +17,12 @@ import (
 type DeferReason string
 
 const (
+	// OrganisationConcurrency 表示组织内所有项目共用的并发额度耗尽。
+	OrganisationConcurrency DeferReason = "organisation_concurrency"
+	// EndpointConcurrency 表示端点的并发额度耗尽。
+	EndpointConcurrency DeferReason = "endpoint_concurrency"
+	// ConcurrencyUnavailable 表示未能确认是否获得并发许可。
+	ConcurrencyUnavailable DeferReason = "concurrency_unavailable"
 	// RateLimited 表示端点令牌不足。
 	RateLimited DeferReason = "rate_limited"
 	// LimiterUnavailable 表示暂时无法取得限流结果。
@@ -34,8 +40,11 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 	// 至少延迟 100 毫秒并错开同时到期的任务，Redis 故障时降低反复换代的频率。
 	jitter := 50 * time.Millisecond
 	switch reason {
-	case LimiterUnavailable, BreakerUnavailable:
+	case LimiterUnavailable, BreakerUnavailable, ConcurrencyUnavailable:
 		wait = 5 * time.Second
+	case OrganisationConcurrency, EndpointConcurrency:
+		// 许可通常早于租约到期主动归还。错峰复查，避免短请求等满租期或忙时频繁换代。
+		wait, jitter = time.Second, time.Second
 	case CircuitOpen:
 		jitter = time.Second
 	case ProbeBusy:
@@ -93,7 +102,7 @@ func (s *Service) DeferDelivery(ctx context.Context, lease Lease, wait time.Dura
 	if err != nil {
 		return fmt.Errorf("推迟端点投递: %w", err)
 	}
-	s.logger.InfoContext(ctx, "端点投递已推迟", "reason", reason, "endpoint_id", lease.Delivery.EndpointID,
+	s.logger.InfoContext(ctx, "端点投递已推迟", "reason", reason, "organisation_id", lease.OrganisationID, "endpoint_id", lease.Delivery.EndpointID,
 		"delivery_id", lease.Delivery.ID, "generation", lease.Generation, "next_generation", lease.Generation+1, "delay", delay)
 	return nil
 }

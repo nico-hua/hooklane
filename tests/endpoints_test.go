@@ -20,6 +20,7 @@ const endpointURL = "https://hooks.example.com/events"
 const newEndpoint = `{"name":"订单","target_url":"https://hooks.example.com/events"}`
 
 type endpointView struct {
+	MaxConcurrency        int32     `json:"max_concurrency"`
 	CircuitBreakerEnabled bool      `json:"circuit_breaker_enabled"`
 	RateLimit             int32     `json:"rate_limit"`
 	RateLimitBurst        int32     `json:"rate_limit_burst"`
@@ -59,9 +60,10 @@ func (f orgFixture) endpointLifecycle(t *testing.T) {
 	created := f.competingPosts(ctx, [2]string{path, path}, owner.token, newEndpoint)
 	result := created[oneWinner(t, created, 201, "endpoint_name_taken")]
 	fields := orgJSON[map[string]json.RawMessage](t, result, 201)
-	if len(fields) != 13 || string(fields["circuit_breaker_enabled"]) != "false" || string(fields["rate_limit"]) != "0" || string(fields["rate_limit_burst"]) != "0" ||
+	if len(fields) != 14 || string(fields["max_concurrency"]) != "2" || string(fields["circuit_breaker_enabled"]) != "false" ||
+		string(fields["rate_limit"]) != "0" || string(fields["rate_limit_burst"]) != "0" ||
 		string(fields["signing_enabled"]) != "true" || fields["secret"] == nil || string(fields["description"]) != `""` {
-		t.Fatal("创建响应应含十二个公开字段和一次性密钥，默认描述为空且不限流")
+		t.Fatal("创建响应应含十三个公开字段和一次性密钥，默认并发上限为 2，描述为空且不限流")
 	}
 	e := orgJSON[endpointView](t, result, 201)
 	if e.ID == "" || e.ProjectID != project || e.Name != "订单" || e.TargetURL != endpointURL ||
@@ -143,10 +145,10 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	}
 	sibling := createdID(t, f.call(ctx, "POST", orgPath+"/"+orgA+"/projects", ownerA.token, `{"name":"同组织第二个项目"}`))
 	pathA, pathB, siblingPath := endpointPath(orgA, projectA), endpointPath(orgB, projectB), endpointPath(orgA, sibling)
-	const limited = `{"name":"订单","target_url":"https://hooks.example.com/events","rate_limit":20,"rate_limit_burst":40,"circuit_breaker_enabled":true}`
+	const limited = `{"name":"订单","target_url":"https://hooks.example.com/events","rate_limit":20,"rate_limit_burst":40,"circuit_breaker_enabled":true,"max_concurrency":3}`
 	a := orgJSON[endpointView](t, f.call(ctx, "POST", pathA, ownerA.token, limited), 201)
-	if a.RateLimit != 20 || a.RateLimitBurst != 40 || !a.CircuitBreakerEnabled {
-		t.Fatal("创建响应未返回端点限流参数")
+	if a.RateLimit != 20 || a.RateLimitBurst != 40 || !a.CircuitBreakerEnabled || a.MaxConcurrency != 3 {
+		t.Fatal("创建响应未返回端点限流、熔断及并发配置")
 	}
 	b := orgJSON[endpointView](t, f.call(ctx, "POST", pathB, ownerB.token, newEndpoint), 201)
 	other := orgJSON[endpointView](t, f.call(ctx, "POST", siblingPath, ownerA.token, newEndpoint), 201)
@@ -179,6 +181,7 @@ func (f orgFixture) endpointScope(t *testing.T) {
 	expectOrgStatus(t, f.call(ctx, "POST", pathA, ownerB.token, create), 403, "forbidden")
 	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerB.token, patch), 403, "forbidden")
 	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerB.token, `{"rate_limit":1}`), 403, "forbidden")
+	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerB.token, `{"max_concurrency":1}`), 403, "forbidden")
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", pathA, ""}, {"POST", pathA, create}, {"GET", detail, ""}, {"PATCH", detail, patch},
 	} {
@@ -204,8 +207,13 @@ func (f orgFixture) endpointScope(t *testing.T) {
 		}
 	}
 	changed := orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit":8}`), 200)
-	if changed.RateLimit != 8 || changed.RateLimitBurst != 40 || changed.TargetURL != a.TargetURL {
-		t.Fatal("更新速率不应覆盖容量或地址")
+	if changed.RateLimit != 8 || changed.RateLimitBurst != 40 || changed.TargetURL != a.TargetURL || changed.MaxConcurrency != 3 {
+		t.Fatal("更新速率不应覆盖容量、地址或并发上限")
+	}
+	resized := orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"max_concurrency":1}`), 200)
+	changed.MaxConcurrency, changed.UpdatedAt = 1, resized.UpdatedAt
+	if resized != changed || orgJSON[endpointView](t, f.call(ctx, "GET", detail, ownerB.token, ""), 200) != resized {
+		t.Fatal("更新并发上限后成员未读到新配置或其他字段被覆盖")
 	}
 	expectOrgStatus(t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit":0}`), 400, "invalid_input")
 	changed = orgJSON[endpointView](t, f.call(ctx, "PATCH", detail, ownerA.token, `{"rate_limit_burst":4}`), 200)
@@ -283,6 +291,11 @@ func (f orgFixture) endpointInput(t *testing.T) {
 		body := fmt.Sprintf(`{"name":"无效 URL","target_url":%q}`, badURL)
 		expectOrgStatus(t, f.call(ctx, "POST", path, owner.token, body), 400, "invalid_input")
 		expectOrgStatus(t, f.call(ctx, "PATCH", detail, owner.token, body), 400, "invalid_input")
+	}
+	for _, value := range []string{"0", "-1", "1.5", "2147483648", `"2"`, "null", "false"} {
+		body := fmt.Sprintf(`{"name":"无效并发","target_url":%q,"max_concurrency":%s}`, endpointURL, value)
+		expectOrgStatus(t, f.call(ctx, "POST", path, owner.token, body), 400, "invalid_input")
+		expectOrgStatus(t, f.call(ctx, "PATCH", detail, owner.token, `{"max_concurrency":`+value+`}`), 400, "invalid_input")
 	}
 	for _, bad := range []string{
 		`{"name":"缺少 URL"}`, `{"target_url":"https://hooks.example.com"}`,

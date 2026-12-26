@@ -22,6 +22,7 @@ type fields struct {
 	description      *string
 	status           *string
 	rateLimit, burst pgtype.Int4
+	maxConcurrency   pgtype.Int4
 	breaker          pgtype.Bool
 }
 
@@ -31,7 +32,19 @@ func parseFields(input map[string]json.RawMessage, create bool) (fields, error) 
 	if len(input) == 0 {
 		return fields{}, errInput
 	}
+	// 旧客户端创建时沿用数据库默认并发上限，局部更新时缺省字段必须保持未设置。
+	if create {
+		result.maxConcurrency = pgtype.Int4{Int32: 2, Valid: true}
+	}
 	for key, raw := range input {
+		if key == "max_concurrency" {
+			n, err := strconv.ParseInt(string(raw), 10, 32)
+			if err != nil || n <= 0 {
+				return fields{}, errInput
+			}
+			result.maxConcurrency = pgtype.Int4{Int32: int32(n), Valid: true}
+			continue
+		}
 		if key == "circuit_breaker_enabled" {
 			if string(raw) != "true" && string(raw) != "false" {
 				return fields{}, errInput
@@ -85,7 +98,7 @@ func parseFields(input map[string]json.RawMessage, create bool) (fields, error) 
 	if create && (result.name == nil || result.targetURL == nil) {
 		return fields{}, errInput
 	}
-	// 创建时缺省值为零。单字段更新由数据库按锁定行合并后检查，避免读取旧配置。
+	// 创建时两个限流字段缺省值为零。单字段更新由数据库按锁定行合并后检查，避免读取旧配置。
 	if (create || (result.rateLimit.Valid && result.burst.Valid)) && (result.rateLimit.Int32 == 0) != (result.burst.Int32 == 0) {
 		return fields{}, errInput
 	}

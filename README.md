@@ -10,6 +10,8 @@ Hooklane 提供用户账户和组织协作功能。用户可以注册、登录�
 
 “端点管理”列出该项目的目标 URL。组织创建者可以创建、编辑、停用或重新启用端点，普通成员可以查看列表和详情。保存端点只记录配置。新建端点会生成独立的 Signing Secret，**仅在创建成功时展示一次**。请保存到接收端的密钥管理系统，按[Go 验签示例](docs/接口文档.md#webhook-接收方验签)校验 HMAC-SHA256。历史端点由创建者在详情中首次启用签名，已生成的投递保留原签名状态。
 
+所有消费者共享[组织和端点并发额度](docs/架构设计.md#组织和端点并发控制)。默认同一组织跨项目最多同时投递 5 条，单个端点最多 2 条。Worker 通过 `ORGANISATION_MAX_CONCURRENCY` 配置组织上限，创建者可在端点表单设置最大并发数。额度不足时任务延期，不消耗自动重试次数。已有数据卷需先[执行增量 SQL](docs/本地开发.md#初始化或升级数据库)，再启动新服务。
+
 创建者可以在创建或编辑端点时开启[端点限流](docs/接口文档.md#端点限流)。所有 Worker 按端点共享一个 Redis 令牌桶。每秒请求数控制长期平均速率，突发容量决定满桶时可立即放行的请求数。默认关闭，已有卷请先[升级数据库](docs/本地开发.md#初始化或升级数据库)。被限流的投递延后发布，不增加尝试序号和业务重试次数。
 
 [端点熔断](docs/接口文档.md#端点熔断)默认关闭。创建者开启后，默认在最近 60 秒内至少有 20 个有效样本且失败率达到 50% 时暂停发送。冷却 30 秒后，所有 Worker 只放行一条真实投递探测，成功后恢复发送。成员也能在端点详情中刷新状态和失败率。配置与隔离测试见[验证端点熔断](docs/本地开发.md#验证端点熔断)。
@@ -106,8 +108,9 @@ Web、API、PostgreSQL 和 Redis 应显示 `healthy`，Worker 显示 `running`�
 | `internal/worker/producer/` | Outbox Relay 轮询与发布、Asynq Client 入队、任务 ID 冲突核验和发布退避 |
 | `internal/worker/consumer/` | Asynq Server 与任务路由、消息校验、申请投递执行租约并调用执行器 |
 | `internal/circuitbreaker/` | Redis 滑动窗口、状态切换、独占探测与只读查询 |
+| `internal/concurrency/` | 用 Redis 有序集合与 Lua 同时授予和释放组织、端点并发许可 |
 | `internal/ratelimit/` | Redis 令牌桶与原子扣减脚本，配置由端点管理 |
-| `internal/worker/executor/` | 在创建尝试前依次检查熔断和限流，在准备尝试和提交结果两个事务之间发起一次投递 |
+| `internal/worker/executor/` | 在创建尝试前依次检查熔断、两级并发和限流，在准备尝试和提交结果两个事务之间发起一次投递 |
 | `internal/worker/retry/`、`internal/event_deliveries/retry.go` | 消费者启动后定时扫描，按策略安排业务重试，到期后换代并创建新 Outbox |
 | `internal/dispatcher/` | 公网地址校验、Webhook 签名与请求、超时控制与响应脱敏 |
 | `internal/delivery_attempts/` | 记录每次尝试的序号、状态、耗时、响应码及摘要 |

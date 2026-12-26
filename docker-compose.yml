@@ -57,6 +57,7 @@ services:
       ENDPOINT_ENCRYPTION_KEY: ${ENDPOINT_ENCRYPTION_KEY:-}
       DELIVERY_CONSUMER_ENABLED: ${DELIVERY_CONSUMER_ENABLED:-false}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      ORGANISATION_MAX_CONCURRENCY: ${ORGANISATION_MAX_CONCURRENCY:-5}
       CIRCUIT_BREAKER_WINDOW: ${CIRCUIT_BREAKER_WINDOW:-60s}
       CIRCUIT_BREAKER_MIN_REQUESTS: ${CIRCUIT_BREAKER_MIN_REQUESTS:-20}
       CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-50}
@@ -101,6 +102,7 @@ services:
       - ./sql/schema/delivery_retries.sql:/docker-entrypoint-initdb.d/130-delivery_retries.sql:ro
       - ./sql/schema/endpoint_rate_limits.sql:/docker-entrypoint-initdb.d/140-endpoint_rate_limits.sql:ro
       - ./sql/schema/endpoint_circuit_breaker.sql:/docker-entrypoint-initdb.d/150-endpoint_circuit_breaker.sql:ro
+      - ./sql/schema/endpoint_concurrency.sql:/docker-entrypoint-initdb.d/160-endpoint_concurrency.sql:ro
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

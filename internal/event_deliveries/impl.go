@@ -88,6 +88,8 @@ func NewServiceWithRetry(pool *pgxpool.Pool, policy RetryPolicy, logger *slog.Lo
 // Lease 是已提交的投递执行权。令牌仅用于当前代次的执行回写，与 Relay 的发布令牌无关。
 type Lease struct {
 	Delivery                  Delivery
+	OrganisationID            string
+	MaxConcurrency            int32
 	RateLimit, RateLimitBurst int32
 	CircuitBreakerEnabled     bool
 	Generation                int32
@@ -151,6 +153,7 @@ func (s *Service) Claim(ctx context.Context, outboxID, deliveryID pgtype.UUID, g
 		}
 		granted = Lease{
 			Delivery: publicDelivery(row, state.EndpointName), Generation: row.Generation,
+			OrganisationID: state.OrganisationID.String(), MaxConcurrency: state.MaxConcurrency,
 			RateLimit: state.RateLimit, RateLimitBurst: state.RateLimitBurst,
 			CircuitBreakerEnabled: state.CircuitBreakerEnabled,
 			LockToken:             row.LockToken, LockedUntil: row.LockedUntil.Time,

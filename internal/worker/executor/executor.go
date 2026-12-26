@@ -3,10 +3,12 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/nico-hua/hooklane/internal/circuitbreaker"
+	"github.com/nico-hua/hooklane/internal/concurrency"
 	"github.com/nico-hua/hooklane/internal/delivery_attempts"
 	"github.com/nico-hua/hooklane/internal/dispatcher"
 	"github.com/nico-hua/hooklane/internal/endpoint_secrets"
@@ -29,14 +31,15 @@ type Executor struct {
 	sender     Sender
 	limiter    *ratelimit.Limiter
 	breaker    *circuitbreaker.Breaker
+	slots      *concurrency.Limiter
 }
 
-// New 借用 Worker 管理的投递服务、共享 HTTP 客户端、密钥服务、限流器和熔断器。
-func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointsecrets.Service, limiter *ratelimit.Limiter, breaker *circuitbreaker.Breaker) *Executor {
-	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets, limiter: limiter, breaker: breaker}
+// New 借用 Worker 管理的投递服务、共享 HTTP 客户端、密钥服务和端点保护组件。
+func New(deliveries *eventdeliveries.Service, sender Sender, secrets *endpointsecrets.Service, limiter *ratelimit.Limiter, breaker *circuitbreaker.Breaker, slots *concurrency.Limiter) *Executor {
+	return &Executor{deliveries: deliveries, sender: sender, secrets: secrets, limiter: limiter, breaker: breaker, slots: slots}
 }
 
-// Execute 先检查熔断再检查限流。只有结果事务提交后才能上报样本，统计失败不能重做 HTTP 请求。
+// Execute 依次检查熔断、两级并发和端点限流。只有结果事务提交后才能上报样本，统计失败不能重做 HTTP 请求。
 func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) error {
 	work := ctx
 	if deadline, ok := ctx.Deadline(); ok {
@@ -71,46 +74,8 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 			}()
 		}
 	}
-	if lease.RateLimit != 0 || lease.RateLimitBurst != 0 {
-		allowed, wait, err := e.limiter.Allow(work, endpoint, lease.RateLimit, lease.RateLimitBurst)
-		if err != nil {
-			return e.deliveries.DeferDelivery(ctx, lease, 0, eventdeliveries.LimiterUnavailable)
-		}
-		if !allowed {
-			return e.deliveries.DeferDelivery(ctx, lease, wait, eventdeliveries.RateLimited)
-		}
-	}
-	item, started, err := e.deliveries.StartExecution(work, lease)
-	if err != nil || !started {
-		return err
-	}
-	if err := work.Err(); err != nil {
-		return err
-	}
-	var secret []byte
-	if item.Secret != nil {
-		secret, err = e.secrets.Decrypt(item.Secret)
-		if err != nil {
-			// 绑定的密钥无法认证属于确定性失败，不发送无签名请求，也不交给故障恢复循环。
-			_, err = e.deliveries.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
-				Status: "failed", ErrorMessage: "signing_secret_unavailable",
-			})
-			return err
-		}
-		defer clear(secret)
-	}
-	response := e.sender.Send(work, dispatcher.Request{
-		SigningSecret: secret,
-		DeliveryID:    lease.Delivery.ID, TargetURL: item.TargetURL,
-		EventID: item.EventID, EventType: item.EventType, CreatedAt: item.CreatedAt, Data: item.Data,
-	})
-	// 父任务中断交给恢复流程。仅 HTTP 子请求超时仍有预算提交本次确定或未知的结果。
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	result := outcome(response)
-	saved, err := e.deliveries.FinishExecution(ctx, lease, item.AttemptID, result)
-	if err != nil || !saved || !permit.Allowed() || ctx.Err() != nil {
+	result, err := e.deliver(ctx, work, lease)
+	if err != nil || !permit.Allowed() || ctx.Err() != nil {
 		return err
 	}
 	success := result.Status == "succeeded"
@@ -123,6 +88,76 @@ func (e *Executor) Execute(ctx context.Context, lease eventdeliveries.Lease) err
 	}
 	permit = circuitbreaker.Permit{}
 	return nil
+}
+
+// deliver 在并发许可内执行限流、发送和结果事务。work 提前截止，为 ctx 下的回写留出时间。
+// 仅将成功提交的外部请求结果交回熔断器，延期和失效租约均返回空结果。
+func (e *Executor) deliver(ctx, work context.Context, lease eventdeliveries.Lease) (deliveryattempts.Result, error) {
+	slot, err := e.slots.Acquire(work, lease.OrganisationID, lease.Delivery.EndpointID, lease.MaxConcurrency)
+	if err != nil {
+		if ctx.Err() != nil {
+			return deliveryattempts.Result{}, ctx.Err()
+		}
+		reason := eventdeliveries.ConcurrencyUnavailable
+		switch {
+		case errors.Is(err, concurrency.ErrOrganisationFull):
+			reason = eventdeliveries.OrganisationConcurrency
+		case errors.Is(err, concurrency.ErrEndpointFull):
+			reason = eventdeliveries.EndpointConcurrency
+		}
+		return deliveryattempts.Result{}, e.deliveries.DeferDelivery(ctx, lease, 0, reason)
+	}
+	// 取消或失败也要限时释放两个名额。归还失败由租约兜底，不改变投递结果。
+	defer func() {
+		if err := slot.Release(context.WithoutCancel(ctx)); err != nil {
+			slog.WarnContext(ctx, "归还并发许可失败，等待租约到期", "organisation_id", lease.OrganisationID,
+				"endpoint_id", lease.Delivery.EndpointID, "delivery_id", lease.Delivery.ID, "generation", lease.Generation)
+		}
+	}()
+	endpoint := lease.Delivery.EndpointID
+	if lease.RateLimit != 0 || lease.RateLimitBurst != 0 {
+		allowed, wait, err := e.limiter.Allow(work, endpoint, lease.RateLimit, lease.RateLimitBurst)
+		if err != nil {
+			return deliveryattempts.Result{}, e.deliveries.DeferDelivery(ctx, lease, 0, eventdeliveries.LimiterUnavailable)
+		}
+		if !allowed {
+			return deliveryattempts.Result{}, e.deliveries.DeferDelivery(ctx, lease, wait, eventdeliveries.RateLimited)
+		}
+	}
+	item, started, err := e.deliveries.StartExecution(work, lease)
+	if err != nil || !started {
+		return deliveryattempts.Result{}, err
+	}
+	if err := work.Err(); err != nil {
+		return deliveryattempts.Result{}, err
+	}
+	var secret []byte
+	if item.Secret != nil {
+		secret, err = e.secrets.Decrypt(item.Secret)
+		if err != nil {
+			// 绑定的密钥无法认证属于确定性失败，不发送无签名请求，也不交给故障恢复循环。
+			_, err = e.deliveries.FinishExecution(ctx, lease, item.AttemptID, deliveryattempts.Result{
+				Status: "failed", ErrorMessage: "signing_secret_unavailable",
+			})
+			return deliveryattempts.Result{}, err
+		}
+		defer clear(secret)
+	}
+	response := e.sender.Send(work, dispatcher.Request{
+		SigningSecret: secret,
+		DeliveryID:    lease.Delivery.ID, TargetURL: item.TargetURL,
+		EventID: item.EventID, EventType: item.EventType, CreatedAt: item.CreatedAt, Data: item.Data,
+	})
+	// 父任务中断交给恢复流程。仅 HTTP 子请求超时仍有预算提交本次确定或未知的结果。
+	if err := ctx.Err(); err != nil {
+		return deliveryattempts.Result{}, err
+	}
+	result := outcome(response)
+	saved, err := e.deliveries.FinishExecution(ctx, lease, item.AttemptID, result)
+	if err != nil || !saved {
+		return deliveryattempts.Result{}, err
+	}
+	return result, nil
 }
 
 // outcome 只将确定的 2xx 记为成功，发出请求后丢失响应时不能断言对方未处理。

@@ -602,6 +602,16 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await expect(submit).toBeDisabled()
     await url.fill(target)
     await description.fill('初始说明')
+    const concurrency = form.getByRole('spinbutton', { name: '最大并发数' })
+    await expect(concurrency).toHaveValue('2')
+    for (const value of ['', '0', '-1', '1.5', '2147483648']) {
+      await concurrency.fill(value)
+      await expect(concurrency).toHaveAttribute('aria-invalid', 'true')
+      await expect(submit).toBeDisabled()
+    }
+    await concurrency.fill('3')
+    await expect(concurrency).toHaveAttribute('aria-invalid', 'false')
+    await expect(submit).toBeEnabled()
     const enableRate = form.getByRole('switch', { name: '启用限流' })
     const rate = form.getByRole('spinbutton', { name: /每秒请求数/ })
     const burst = form.getByRole('spinbutton', { name: '突发容量' })
@@ -629,7 +639,10 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await submit.click()
     const created = await added
     expect(created.status()).toBe(201)
-    expect(created.request().postDataJSON()).toEqual({ name: '订单回调', target_url: target, description: '初始说明', rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true })
+    expect(created.request().postDataJSON()).toEqual({
+      name: '订单回调', target_url: target, description: '初始说明', max_concurrency: 3,
+      rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true,
+    })
     expect(created.headers()['cache-control']).toContain('no-store')
     const issued = owner.getByRole('dialog', { name: '端点创建成功' })
     await expect(issued.getByText('请妥善保存此密钥，关闭窗口后将无法再次查看。')).toBeVisible()
@@ -655,11 +668,12 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     expect(persisted).toHaveLength(1)
     expect(persisted[0]).toMatchObject({ name: '订单回调', target_url: target, description: '初始说明', status: 'active' })
     expect(persisted[0].signing_enabled).toBe(true)
-    expect(persisted[0]).toMatchObject({ rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true })
+    expect(persisted[0]).toMatchObject({ max_concurrency: 3, rate_limit: 20, rate_limit_burst: 40, circuit_breaker_enabled: true })
     expect('secret' in persisted[0] || 'secret_ciphertext' in persisted[0]).toBe(false)
     const item = collection + '/' + persisted[0].id
     const existing = await request.post(apiOrigin + collection, { headers: a, data: { name: '保留名称', target_url: target } })
     expect(existing.status()).toBe(201)
+    expect((await existing.json()).max_concurrency).toBe(2)
 
     await area.getByRole('button', { name: '创建端点' }).click()
     await name.fill('订单回调')
@@ -744,6 +758,12 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     await verifyPatch(save, { description: '' })
     await expect(detail.getByText('—', { exact: true })).toBeVisible()
     await expect(detail.getByText('20 QPS')).toBeVisible()
+    await expect(detail.getByText('3 个请求', { exact: true })).toBeVisible()
+    await detail.getByRole('button', { name: '编辑端点' }).click()
+    await expect(concurrency).toHaveValue('3')
+    await concurrency.fill('4')
+    await verifyPatch(save, { max_concurrency: 4 })
+    await expect(detail.getByText('4 个请求', { exact: true })).toBeVisible()
     await detail.getByRole('button', { name: '编辑端点' }).click()
     await expect(enableBreaker).toBeChecked()
     await enableBreaker.click()
@@ -802,6 +822,10 @@ test('端点创建与编辑、停用恢复、成员只读及项目切换', async
     const memberDetail = member.getByRole('dialog', { name: '端点详情' })
     await expect(memberDetail.getByText(target + '?v=2', { exact: true })).toBeVisible()
     await expect(memberDetail.getByText('已启用限流')).toBeVisible()
+    await expect(memberDetail.getByText('最大并发数')).toBeVisible()
+    await expect(memberDetail.getByText('4 个请求', { exact: true })).toBeVisible()
+    await expect(memberDetail.getByRole('spinbutton', { name: '最大并发数' })).toHaveCount(0)
+    expect((await request.patch(apiOrigin + item, { headers: b, data: { max_concurrency: 1 } })).status()).toBe(403)
     await expect(memberDetail.getByText('已启用熔断')).toBeVisible()
     await expect(memberDetail.getByText('正常', { exact: true })).toBeVisible()
     expect((await request.patch(apiOrigin + item, { headers: b, data: { circuit_breaker_enabled: false } })).status()).toBe(403)

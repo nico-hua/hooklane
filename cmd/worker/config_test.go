@@ -18,7 +18,7 @@ func workerEnv(t *testing.T) {
 		"POSTGRES_HOST", "POSTGRES_PORT", "JWT_SIGNING_KEY", "ENDPOINT_ENCRYPTION_KEY", "REDIS_ADDR", "REDIS_DB", "REDIS_PASSWORD",
 		"OUTBOX_POLL_INTERVAL", "OUTBOX_BATCH_SIZE", "OUTBOX_LEASE_DURATION",
 		"OUTBOX_PUBLISH_CONCURRENCY", "OUTBOX_PUBLISH_TIMEOUT",
-		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY",
+		"OUTBOX_RELAY_ENABLED", "DELIVERY_CONSUMER_ENABLED", "WORKER_CONCURRENCY", "ORGANISATION_MAX_CONCURRENCY",
 		"DELIVERY_LEASE_DURATION", "DELIVERY_TASK_TIMEOUT",
 		"DELIVERY_HTTP_TIMEOUT", "DELIVERY_RESPONSE_MAX_BYTES",
 		"DELIVERY_RETRY_ENABLED", "DELIVERY_MAX_RETRIES", "DELIVERY_RETRY_BASE_DELAY",
@@ -78,7 +78,7 @@ func TestLoadConfig(t *testing.T) {
 	}) {
 		t.Fatal("Relay 默认配置错误")
 	}
-	if !cfg.relayEnabled || cfg.consumerEnabled || cfg.concurrency != 10 ||
+	if !cfg.relayEnabled || cfg.consumerEnabled || cfg.concurrency != 10 || cfg.organisationMax != 5 ||
 		cfg.leaseDuration != 30*time.Second || cfg.taskTimeout != 15*time.Second ||
 		cfg.httpTimeout != 10*time.Second || cfg.responseMaxBytes != 4096 {
 		t.Fatal("Worker 默认开关或消费配置错误")
@@ -102,6 +102,7 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("OUTBOX_RELAY_ENABLED", "false")
 	enableConsumer(t)
 	t.Setenv("WORKER_CONCURRENCY", "7")
+	t.Setenv("ORGANISATION_MAX_CONCURRENCY", "15")
 	t.Setenv("CIRCUIT_BREAKER_WINDOW", "90s")
 	t.Setenv("CIRCUIT_BREAKER_MIN_REQUESTS", "25")
 	t.Setenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "60")
@@ -127,7 +128,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.breaker.Window != 90*time.Second || cfg.breaker.MinRequests != 25 || cfg.breaker.FailureThreshold != 60 || cfg.breaker.OpenDuration != 8*time.Second || cfg.breaker.ProbeLease <= cfg.taskTimeout {
 		t.Fatal("熔断自定义配置错误")
 	}
-	if cfg.relayEnabled || !cfg.consumerEnabled || cfg.concurrency != 7 ||
+	if cfg.relayEnabled || !cfg.consumerEnabled || cfg.concurrency != 7 || cfg.organisationMax != 15 ||
 		cfg.leaseDuration != 16*time.Second || cfg.taskTimeout != 11*time.Second ||
 		cfg.httpTimeout != 9*time.Second || cfg.responseMaxBytes != 512 {
 		t.Fatal("消费者独立运行配置未生效")
@@ -193,6 +194,8 @@ func TestLoadConfigInvalid(t *testing.T) {
 		{"OUTBOX_LEASE_DURATION", "secret"}, {"OUTBOX_LEASE_DURATION", "3s"},
 		{"OUTBOX_PUBLISH_CONCURRENCY", "secret"}, {"OUTBOX_PUBLISH_TIMEOUT", "secret"},
 		{"OUTBOX_RELAY_ENABLED", "secret"}, {"DELIVERY_CONSUMER_ENABLED", "secret"},
+		{"ORGANISATION_MAX_CONCURRENCY", "secret"}, {"ORGANISATION_MAX_CONCURRENCY", "-1"},
+		{"ORGANISATION_MAX_CONCURRENCY", "0"}, {"ORGANISATION_MAX_CONCURRENCY", "2147483648"},
 		{"WORKER_CONCURRENCY", "secret"}, {"WORKER_CONCURRENCY", "0"}, {"WORKER_CONCURRENCY", "129"},
 		{"DELIVERY_TASK_TIMEOUT", "secret"}, {"DELIVERY_TASK_TIMEOUT", "0s"},
 		{"DELIVERY_HTTP_TIMEOUT", "secret"}, {"DELIVERY_HTTP_TIMEOUT", "0s"},

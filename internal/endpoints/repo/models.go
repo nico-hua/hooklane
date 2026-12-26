@@ -20,4 +20,5 @@ type Endpoint struct {
 	RateLimit             int32
 	RateLimitBurst        int32
 	CircuitBreakerEnabled bool
+	MaxConcurrency        int32
 }

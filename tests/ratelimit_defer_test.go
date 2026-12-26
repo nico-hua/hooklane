@@ -33,7 +33,7 @@ func TestRateLimitDeferral(t *testing.T) {
 	probe := &attemptSender{}
 	// 只有限流连接不可用，临时 Asynq 仍运行在独立 Redis 容器中。
 	unavailable := ratelimit.New(testBucketClient(t, "127.0.0.1:1"))
-	exec := executor.New(service, probe, c.secrets, unavailable, nil)
+	exec := executor.New(service, probe, c.secrets, unavailable, nil, c.testSlots(t))
 	if _, err := c.pool.Exec(ctx, "ALTER TABLE outbox_events ADD CONSTRAINT deny_deferred CHECK (generation=1)"); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRateLimitRetryReplay(t *testing.T) {
 	service := eventdeliveries.NewService(c.pool)
 	limiter := c.testLimiter(t)
 	probe := &attemptSender{}
-	exec := executor.New(service, probe, c.secrets, limiter, nil)
+	exec := executor.New(service, probe, c.secrets, limiter, nil, c.testSlots(t))
 	// 仅提前到期时间，仍由业务调度器生成重试任务。
 	if _, err := c.pool.Exec(ctx, "UPDATE event_deliveries SET next_retry_at=clock_timestamp()"); err != nil {
 		t.Fatal(err)

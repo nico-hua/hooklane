@@ -38,6 +38,7 @@ func NewService(pool *pgxpool.Pool, secrets *endpointsecrets.Service, breaker ci
 
 // Endpoint 是组织成员可查看的端点配置。
 type Endpoint struct {
+	MaxConcurrency        int32     `json:"max_concurrency"`
 	CircuitBreakerEnabled bool      `json:"circuit_breaker_enabled"`
 	SigningEnabled        bool      `json:"signing_enabled"`
 	RateLimit             int32     `json:"rate_limit"`
@@ -57,7 +58,7 @@ func publicEndpoint(row repo.Endpoint, enabled bool) Endpoint {
 	return Endpoint{
 		ID: row.ID.String(), ProjectID: row.ProjectID.String(), Name: row.Name,
 		TargetURL: row.TargetUrl, Description: row.Description, Status: row.Status,
-		RateLimit: row.RateLimit, RateLimitBurst: row.RateLimitBurst,
+		RateLimit: row.RateLimit, RateLimitBurst: row.RateLimitBurst, MaxConcurrency: row.MaxConcurrency,
 		CircuitBreakerEnabled: row.CircuitBreakerEnabled, SigningEnabled: enabled, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
 	}
 }
@@ -98,7 +99,7 @@ func (s *Service) withOwner(ctx context.Context, sc scope, write func(pgx.Tx) er
 		switch {
 		case pgErr.Code == "23505" && pgErr.ConstraintName == "endpoints_project_name_key":
 			return errNameTaken
-		case pgErr.Code == "23514" && pgErr.ConstraintName == "endpoints_rate_limit_check":
+		case pgErr.Code == "23514" && (pgErr.ConstraintName == "endpoints_rate_limit_check" || pgErr.ConstraintName == "endpoints_max_concurrency_check"):
 			return errInput
 		}
 	}
@@ -118,7 +119,8 @@ func (s *Service) create(ctx context.Context, sc scope, changes fields) (created
 	err := s.withOwner(ctx, sc, func(tx pgx.Tx) error {
 		row, err := repo.New(tx).CreateEndpoint(ctx, repo.CreateEndpointParams{
 			ProjectID: sc.projectID, Name: *changes.name, TargetUrl: *changes.targetURL, Description: optionalText(changes.description).String,
-			RateLimit: changes.rateLimit.Int32, RateLimitBurst: changes.burst.Int32, CircuitBreakerEnabled: changes.breaker.Bool,
+			RateLimit: changes.rateLimit.Int32, RateLimitBurst: changes.burst.Int32,
+			CircuitBreakerEnabled: changes.breaker.Bool, MaxConcurrency: changes.maxConcurrency.Int32,
 		})
 		if err != nil {
 			return err
@@ -157,7 +159,8 @@ func (s *Service) update(ctx context.Context, sc scope, changes fields) (Endpoin
 		row, err := q.UpdateEndpoint(ctx, repo.UpdateEndpointParams{
 			ProjectID: sc.projectID, ID: sc.endpointID, Name: optionalText(changes.name), TargetUrl: optionalText(changes.targetURL),
 			Description: optionalText(changes.description), Status: optionalText(changes.status),
-			RateLimit: changes.rateLimit, RateLimitBurst: changes.burst, CircuitBreakerEnabled: changes.breaker,
+			RateLimit: changes.rateLimit, RateLimitBurst: changes.burst,
+			CircuitBreakerEnabled: changes.breaker, MaxConcurrency: changes.maxConcurrency,
 		})
 		if err != nil {
 			return err

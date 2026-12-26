@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestEndpointRateUpgrade 验证历史端点默认关闭限流和熔断，重复升级保留配置，数据库拒绝不成对和越界的速率。
+// TestEndpointRateUpgrade 验证历史端点的限流、熔断和并发默认值，重复升级保留配置且拒绝非法值。
 func TestEndpointRateUpgrade(t *testing.T) {
 	f := newOrgFixture(t)
 	ctx := t.Context()
@@ -48,6 +48,26 @@ func TestEndpointRateUpgrade(t *testing.T) {
 	}
 	if err := conn.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(circuit_breaker_enabled IS NOT DISTINCT FROM (id=2) AND rate_limit=(id-1)*20) FROM endpoints`).Scan(&intact); err != nil || !intact {
 		t.Fatalf("熔断升级未保留旧开关和限流配置 %v", err)
+	}
+	concurrency, err := os.ReadFile(filepath.Join("..", "sql", "schema", "endpoint_concurrency.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{string(concurrency), "UPDATE endpoints SET max_concurrency=7 WHERE id=2", string(concurrency)} {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(max_concurrency IS NOT DISTINCT FROM CASE id WHEN 1 THEN 2 ELSE 7 END
+		AND circuit_breaker_enabled=(id=2) AND rate_limit=(id-1)*20 AND rate_limit_burst=(id-1)*40) FROM endpoints`).Scan(&intact); err != nil || !intact {
+		t.Fatalf("并发升级未保留历史配置或初始并发上限错误 %v", err)
+	}
+	for _, limit := range []int{0, -1} {
+		_, err := conn.Exec(ctx, "UPDATE endpoints SET max_concurrency=$1", limit)
+		var dbErr *pgconn.PgError
+		if !errors.As(err, &dbErr) || dbErr.Code != "23514" || dbErr.ConstraintName != "endpoints_max_concurrency_check" {
+			t.Fatalf("并发上限约束不正确 %d %v", limit, err)
+		}
 	}
 	for _, cfg := range [][2]int{{-1, -2}, {1, 0}, {0, 1}, {10001, 1}, {1, 10001}} {
 		_, err := conn.Exec(ctx, "UPDATE endpoints SET rate_limit=$1,rate_limit_burst=$2", cfg[0], cfg[1])
